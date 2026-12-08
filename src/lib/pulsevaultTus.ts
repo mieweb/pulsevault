@@ -6,9 +6,13 @@ import { normalizeAppVersion } from './protocol.js';
 import { statusCodeOf } from './errors.js';
 import type { PulseVaultValidatePayload } from './magic.js';
 import { type PulseVaultRequest, type PulseVaultLogger, consoleLogger } from './request.js';
-import type { PulseVaultStorage } from '../storage/types.js';
-import type { UploadKind } from '../storage/types.js';
-import { parseUploadKind } from '../storage/types.js';
+import {
+  parseUploadKind,
+  PUBLISHED_MP4_FORMAT,
+  type PulseVaultStorage,
+  type ReserveUploadParams,
+  type UploadKind,
+} from '../storage/types.js';
 import type { CompletionRunner, PulseVaultOnArtifactEvent } from './completion.js';
 
 export type {
@@ -71,6 +75,7 @@ export type PulsevaultTusOptions = {
    * manifest or captions under its own id, `relatedTo` another. See the core's `pulseShape`.
    */
   pulseShape: boolean;
+  singleFileMp4: boolean;
   /**
    * Let a create take over an unfinished upload of the same artifactId, kind and `relatedTo`
    * once it has been idle this long (so the same token authorizes both), instead of a `409`
@@ -292,6 +297,19 @@ export function createPulsevaultTusServer(options: PulsevaultTusOptions) {
       }
 
       const ext = path.extname(filename).toLowerCase();
+      const pulseFormat = metadata?.pulseFormat;
+      if (pulseFormat !== undefined) {
+        if (!options.singleFileMp4 || pulseFormat !== PUBLISHED_MP4_FORMAT) {
+          throw tusError(415, 'This server does not accept the requested Pulse publication format.\n');
+        }
+        if (
+          ext !== '.mp4' ||
+          (metadata?.kind !== undefined && metadata.kind !== 'video') ||
+          metadata?.relatedTo !== undefined
+        ) {
+          throw tusError(400, 'mp4-v1 requires a .mp4 video anchor with no relatedTo.\n');
+        }
+      }
       const allowed = allowedExtensions[kind];
       if (!ext || !allowed.includes(ext)) {
         throw tusError(
@@ -326,7 +344,7 @@ export function createPulsevaultTusServer(options: PulsevaultTusOptions) {
         }
       }
 
-      const params = {
+      const params: ReserveUploadParams = {
         artifactId,
         filename,
         ext,
@@ -335,6 +353,7 @@ export function createPulsevaultTusServer(options: PulsevaultTusOptions) {
         checksum,
         name,
         appVersion,
+        pulseFormat,
         ...(store?.context !== undefined ? { context: store.context } : {}),
       };
       return serializeCreate(artifactId, async () => {

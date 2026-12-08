@@ -176,6 +176,8 @@ const pulseVault = createPulseVaultCore({
   storage: pulseStorage,
   maxUploadSize: 5 * 1024 * 1024 * 1024, // 5 GiB
   // Accept MP4 videos, Pulse draft bundles (.pulse) + diagnostic zips, and WebVTT captions.
+  // This demo serves the uploaded original and can accept captions and chapters inside it.
+  singleFileMp4: true,
   allowedExtensions: { video: [".mp4"], project: [".pulse", ".zip"], captions: [".vtt"] },
   // validatePayload now runs for every kind, with ctx.kind telling you which
   // — only apply the MP4 magic-byte sniff to actual videos, since project

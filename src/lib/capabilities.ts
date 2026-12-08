@@ -20,6 +20,8 @@ export type PulseVaultCapabilities = {
   checksum: { algorithms: string[] };
   /** Whether `POST /artifacts/<id>/view-link` mints read-only view links (protocol 2.2). */
   viewLinks: boolean;
+  /** Whether a published mp4-v1 anchor is sufficient without companion uploads. */
+  singleFileMp4: boolean;
 };
 
 /**
@@ -32,6 +34,7 @@ export function buildCapabilities(input: {
   allowedExtensions: PulseVaultAllowedExtensions;
   maxUploadSize: number;
   viewLinks: boolean;
+  singleFileMp4: boolean;
 }): PulseVaultCapabilities {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -43,5 +46,6 @@ export function buildCapabilities(input: {
     maxUploadSize: input.maxUploadSize,
     checksum: { algorithms: ['sha256', 'sha1', 'md5'] },
     viewLinks: input.viewLinks,
+    singleFileMp4: input.singleFileMp4,
   };
 }

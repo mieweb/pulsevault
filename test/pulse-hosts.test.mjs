@@ -132,6 +132,50 @@ async function uploadPulse(ctx, videoId, token, { thumbnail = true } = {}) {
 
 // ---------- §1 the shape of a pulse ----------
 
+test("single-file MP4 requires the capability and a marked video anchor", async () => {
+  const oldHost = await startLocal();
+  const host = await startLocal({ pluginOptions: { singleFileMp4: true } });
+  const create = (ctx, overrides = {}) => tusCreate(ctx.baseUrl, PREFIX, {
+    artifactId: randomUUID(), kind: "video", filename: "pulse.mp4", size: 1200,
+    pulseFormat: "mp4-v1", ...overrides,
+  });
+  try {
+    assert.equal((await (await fetch(oldHost.url("/capabilities"))).json()).singleFileMp4, false);
+    assert.equal((await (await fetch(host.url("/capabilities"))).json()).singleFileMp4, true);
+    assert.equal((await create(oldHost)).status, 415);
+    assert.equal((await create(host, { pulseFormat: "unknown" })).status, 415);
+    assert.equal((await create(host, { filename: "pulse.mov" })).status, 400);
+    assert.equal((await create(host, { relatedTo: randomUUID() })).status, 400);
+    assert.equal((await create(host, { kind: "captions", filename: "captions.vtt" })).status, 400);
+
+    const id = randomUUID();
+    // A previous send may have delivered its caption and poster before its video failed.
+    await uploadFull(host.baseUrl, PREFIX, { artifactId: randomUUID(), kind: "captions", filename: "old.vtt", relatedTo: id, body: VTT });
+    await uploadFull(host.baseUrl, PREFIX, { artifactId: randomUUID(), kind: "thumbnail", filename: "old.jpg", relatedTo: id, body: JPG });
+    const { body } = await uploadFull(host.baseUrl, PREFIX, { artifactId: id, pulseFormat: "mp4-v1" });
+    const response = await fetch(host.url(`/artifacts/${id}`));
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), body);
+    const meta = await host.storage.describeArtifact(id);
+    assert.equal(meta.pulseFormat, "mp4-v1");
+    assert.equal(meta.acknowledged, true);
+    const published = await host.core.getPulse(id);
+    assert.equal(published.captions, undefined);
+    assert.equal(published.thumbnail, undefined);
+    assert.equal((await fetch(host.url(`/artifacts/${id}/poster`))).status, 404);
+
+    const legacyId = randomUUID();
+    const { captionsId, manifestId, thumbnailId } = await uploadPulse(host, legacyId, mint(legacyId));
+    for (const id of [captionsId, manifestId, thumbnailId]) {
+      assert.equal((await host.storage.describeArtifact(id)).relatedTo, legacyId);
+    }
+    assert.equal((await host.storage.describeArtifact(legacyId)).pulseFormat, undefined);
+  } finally {
+    await oldHost.teardown();
+    await host.teardown();
+  }
+});
+
 test("pulse shape: a video only under the token's own id, related files only under other ids", async () => {
   const ctx = await startLocal({ pluginOptions: { authorize: authorize() } });
   try {
@@ -919,6 +963,53 @@ test("status route: unknown, uploading with progress, ready with the host's outc
 });
 
 // ---------- §7 background web-ready ----------
+
+test("a published MP4 survives completeAfter, replay and offline migration byte for byte", { skip: !FFMPEG }, async () => {
+  const calls = [];
+  const ctx = await startLocal({ pluginOptions: {
+    singleFileMp4: true,
+    webReady: { completeAfter: true },
+    onUploadComplete: (_req, info) => { calls.push(info); },
+  } });
+  const id = randomUUID();
+  try {
+    const recorded = path.join(ctx.workspaceDir, "recorded.mp4");
+    // moov at the end forces a real faststart remux for the unmarked control.
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:duration=1",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", recorded]);
+    const body = await fs.readFile(recorded);
+    await uploadFull(ctx.baseUrl, PREFIX, { artifactId: id, body, pulseFormat: "mp4-v1" });
+    const waitForHook = async (replayed) => {
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline && !(await ctx.core.getStatus(id)).acknowledged) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      const call = calls.find((c) => c.artifactId === id && c.replay === replayed);
+      assert.equal(call?.pulseFormat, "mp4-v1");
+      assert.equal(call.webReady.action, "skipped");
+      assert.equal((await ctx.core.getStatus(id)).state, "ready");
+      const get = await fetch(ctx.url(`/artifacts/${id}`));
+      assert.equal(get.status, 200);
+      assert.deepEqual(Buffer.from(await get.arrayBuffer()), body);
+    };
+    await waitForHook(false);
+    const pulse = await ctx.core.getPulse(id);
+    assert.equal(pulse.thumbnail?.generated, true);
+    assert.equal(pulse.thumbnail.relatedGeneration, pulse.video.generation);
+    await ctx.storage.patchArtifact(id, { converted: false, acknowledged: false });
+    assert.deepEqual(await ctx.core.replayCompletions(), [id]);
+    await waitForHook(true);
+    const legacyId = randomUUID();
+    await uploadFull(ctx.baseUrl, PREFIX, { artifactId: legacyId, body });
+    assert.equal((await waitForWebReady(ctx, legacyId)).webReady.action, "remuxed");
+    // Run the standalone migration against the same local workspace after all writes settle.
+    const output = execFileSync(process.execPath, ["scripts/web-ready-migrate.mjs", ctx.workspaceDir], { encoding: "utf8" });
+    assert.match(output, new RegExp(`preserved +${id}`));
+    assert.deepEqual(await fs.readFile(await ctx.storage.getLocalPath(id)), body);
+  } finally {
+    await ctx.teardown();
+  }
+});
 
 test("webReady: the final PATCH is answered before the conversion; completeAfter delays the hook until it's done", { skip: !FFMPEG }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pv-webready-"));

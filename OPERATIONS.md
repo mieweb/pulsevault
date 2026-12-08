@@ -316,6 +316,10 @@ container's first bytes (`ftyp`, EBML or RIFF AVI). An upload over
 500 MB.` Without `webReady`, a WebM or MKV is served as uploaded, with its own
 content type.
 
+Single-file uploads marked `pulseFormat: mp4-v1` retain their original bytes. The online
+conversion, completion replay and the migration script all skip rewriting them. This also
+applies after the host disables `singleFileMp4`. Generate any playback renditions separately.
+
 **Existing artifacts** — uploads that landed before `webReady` was on are
 conformed once with the bundled migration script. Stop the server while it
 runs (the server caches each artifact's extension, which a container change

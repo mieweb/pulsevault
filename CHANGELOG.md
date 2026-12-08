@@ -7,6 +7,10 @@ breaking changes, called out explicitly below.
 
 ## [Unreleased]
 
+- Protocol 2.8 adds opt-in `singleFileMp4` for hosts that accept one published MP4 with
+  embedded annotations. A marked `mp4-v1` video retains its original bytes through
+  completion, replay and offline migration. Existing related-artifact uploads remain supported.
+
 ## [0.9.0] - 2026-11-10
 
 Protocol 2.7 (`PROTOCOL.md` §7.4): link hints. Additive only: a link built without hints and a

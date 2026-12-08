@@ -523,6 +523,24 @@ Finished videos, and anything whose video finished, are never touched; this is n
 
 A sweep reads the metadata of every artifact older than the cutoff — one `GetObject` each on S3 — so on a large bucket sweep daily (or off-peak from a cron job) rather than hourly. Several instances may sweep the same storage (a removal that finds nothing is a no-op), but each instance caches metadata: on S3, an id another instance removed can still answer `409` on this one until the entry is evicted — the same as for `DELETE /artifacts/:id`. To schedule it yourself (a cron job, a queue), call `sweepAbandonedUploads(storage, { abandonedAfterSeconds, onRemoved? })` instead; it resolves the removed artifactIds.
 
+### `singleFileMp4`
+
+Set `singleFileMp4: true` on the Fastify plugin or core when your host can consume a single
+published MP4, including the beat chapters, credits and any selectable WebVTT captions inside
+it. The server advertises this on `GET /capabilities` and accepts the `pulseFormat: mp4-v1`
+video anchor without companion uploads. The default is false. The Express demo enables it.
+Older clients can keep sending their video, beat manifest, captions and thumbnail to either
+configuration. See [the two upload forms](PROTOCOL.md#8-artifact-relationships-relatedto).
+
+Use `ctx.pulseFormat` in `onUploadComplete` to recognize a published MP4. Keep its original
+bytes available for download. A web player can extract its captions and serve them separately
+when it needs external WebVTT. If you have a custom storage adapter, persist
+`reserveUpload`’s `pulseFormat` and return it from `describeArtifact` on live and replayed
+completions. Local and S3 storage do this. Built-in `webReady` skips conversion of a marked
+publication and can still generate a poster. For a marked video, `getPulse` and the poster
+route only attach a poster derived from that reservation. A stalled legacy send’s captions,
+manifest or thumbnail cannot override the new file’s contents. Other videos follow the existing conversion rules.
+
 ### `pulseShape`
 
 On by default. Every create must have the shape of a pulse (`PROTOCOL.md` §8): a video is created with no `relatedTo`, and a thumbnail, beat manifest or captions under its own id, `relatedTo` the video it belongs to. Anything else is refused at create with `403`, before any bytes move. With [`createCapabilityAuthorize`](#capability-tokens) the ids are also tied to the token: the video only under the token's own `artifactId`, the rest only `relatedTo` it. Without this, one token could create any number of videos under ids the client picks (never attached to anything, still converted, never removed), or take the video's own id with a thumbnail so the real video answers `409` for good.

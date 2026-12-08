@@ -3,7 +3,7 @@
   "info": {
     "title": "Pulse upload protocol",
     "description": "The HTTP surface of the Pulse upload protocol, as implemented by @mieweb/pulsevault. Generated from the plugin's route schemas — see PROTOCOL.md for the full contract.",
-    "version": "2.7"
+    "version": "2.8"
   },
   "components": {
     "schemas": {}
@@ -701,6 +701,10 @@
                         }
                       },
                       "description": "Checksum algorithms accepted in `Upload-Metadata.checksum`."
+                    },
+                    "singleFileMp4": {
+                      "type": "boolean",
+                      "description": "Since 2.8. True when the server accepts a single published Pulse MP4 (mp4-v1) and preserves its original bytes. Clients use the related-artifact upload when false or absent."
                     },
                     "viewLinks": {
                       "type": "boolean",

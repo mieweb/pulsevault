@@ -17,7 +17,7 @@ import type {
   StoreArtifactParams,
   UploadKind,
 } from './types.js';
-import { parseUploadKind } from './types.js';
+import { parseUploadKind, PUBLISHED_MP4_FORMAT } from './types.js';
 
 /**
  * Per-artifact metadata sidecar written at
@@ -57,6 +57,7 @@ type Sidecar = {
   name?: string;
   /** Optional uploading app version. See `ReserveUploadParams.appVersion`. */
   appVersion?: string;
+  pulseFormat?: typeof PUBLISHED_MP4_FORMAT;
   /** Optional host data from the capability token. See `ReserveUploadParams.context`. */
   context?: unknown;
   /**
@@ -76,6 +77,7 @@ type Sidecar = {
   readyAt?: number;
   /** Made by PulseVault (`storeArtifact`), not uploaded. See `PulseVaultArtifactMeta.generated`. */
   generated?: boolean;
+  relatedGeneration?: string;
 };
 
 const SIDECAR_VERSION = 1 as const;
@@ -432,6 +434,7 @@ export function createLocalStorage(opts: LocalStorageOptions): LocalStorage {
         checksum: typeof parsed.checksum === 'string' ? parsed.checksum : undefined,
         name: typeof parsed.name === 'string' ? parsed.name : undefined,
         appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : undefined,
+        pulseFormat: parsed.pulseFormat === PUBLISHED_MP4_FORMAT ? PUBLISHED_MP4_FORMAT : undefined,
         ...(parsed.context !== undefined ? { context: parsed.context } : {}),
         // A sidecar from before the flag existed: finished means nothing to replay; still
         // uploading means its completion hasn't happened yet.
@@ -442,6 +445,7 @@ export function createLocalStorage(opts: LocalStorageOptions): LocalStorage {
         ...(parsed.outcome !== undefined ? { outcome: parsed.outcome } : {}),
         ...(typeof parsed.readyAt === 'number' ? { readyAt: parsed.readyAt } : {}),
         ...(parsed.generated === true ? { generated: true } : {}),
+        ...(typeof parsed.relatedGeneration === 'string' ? { relatedGeneration: parsed.relatedGeneration } : {}),
       };
     } catch {
       // Malformed sidecar — treat as absent. `reserveUpload` will rewrite
@@ -494,6 +498,7 @@ export function createLocalStorage(opts: LocalStorageOptions): LocalStorage {
     ...(sidecar.checksum ? { checksum: sidecar.checksum } : {}),
     ...(sidecar.name ? { name: sidecar.name } : {}),
     ...(sidecar.appVersion ? { appVersion: sidecar.appVersion } : {}),
+    ...(sidecar.pulseFormat ? { pulseFormat: sidecar.pulseFormat } : {}),
     ...(sidecar.context !== undefined ? { context: sidecar.context } : {}),
     ready: sidecar.status === 'ready',
     acknowledged: sidecar.acknowledged !== false,
@@ -504,6 +509,7 @@ export function createLocalStorage(opts: LocalStorageOptions): LocalStorage {
     updatedAt,
     ...(sidecar.readyAt !== undefined ? { readyAt: sidecar.readyAt } : {}),
     ...(sidecar.generated ? { generated: true } : {}),
+    ...(sidecar.relatedGeneration ? { relatedGeneration: sidecar.relatedGeneration } : {}),
   });
 
   const loadMeta = async (artifactId: string): Promise<CachedMeta | null> => {
@@ -535,6 +541,7 @@ export function createLocalStorage(opts: LocalStorageOptions): LocalStorage {
     checksum,
     name,
     appVersion,
+    pulseFormat,
     context,
   }: ReserveUploadParams): Promise<string> => {
     await fs.mkdir(path.join(workspaceRoot, kind), { recursive: true, mode: 0o750 });
@@ -550,6 +557,7 @@ export function createLocalStorage(opts: LocalStorageOptions): LocalStorage {
       checksum,
       name,
       appVersion,
+      pulseFormat,
       ...(context !== undefined ? { context } : {}),
       acknowledged: false,
       converted: false,
@@ -678,6 +686,7 @@ export function createLocalStorage(opts: LocalStorageOptions): LocalStorage {
       converted: true,
       generation: randomUUID(),
       generated: true,
+      ...(relatedGeneration ? { relatedGeneration } : {}),
     };
     await withSidecarLock(artifactId, () =>
       fs.writeFile(sidecarPath(artifactId), JSON.stringify(sidecar), { flag: 'wx' }),

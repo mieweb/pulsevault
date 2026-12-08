@@ -57,6 +57,10 @@
       },
       "description": "Checksum algorithms accepted in `Upload-Metadata.checksum`."
     },
+    "singleFileMp4": {
+      "type": "boolean",
+      "description": "Since 2.8. True when the server accepts a single published Pulse MP4 (mp4-v1) and preserves its original bytes. Clients use the related-artifact upload when false or absent."
+    },
     "viewLinks": {
       "type": "boolean",
       "description": "Whether `POST {prefix}/artifacts/<id>/view-link` mints read-only view links (§6.4). Absent before protocol 2.2, which a client treats as false."

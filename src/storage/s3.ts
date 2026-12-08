@@ -14,7 +14,7 @@ import type {
   ReserveUploadParams,
   UploadKind,
 } from './types.js';
-import { parseUploadKind } from './types.js';
+import { parseUploadKind, PUBLISHED_MP4_FORMAT } from './types.js';
 import { isUuid } from '../lib/uuid.js';
 
 /**
@@ -48,6 +48,7 @@ type Sidecar = {
   name?: string;
   /** Optional uploading app version. See `ReserveUploadParams.appVersion`. */
   appVersion?: string;
+  pulseFormat?: typeof PUBLISHED_MP4_FORMAT;
   /** Optional host data from the capability token. See `ReserveUploadParams.context`. */
   context?: unknown;
   /** `false` from reserve until the core records that `onUploadComplete` finished; absent reads as `true` once finished. */
@@ -383,6 +384,7 @@ export async function createS3Storage(opts: S3StorageOptions): Promise<S3Storage
         checksum: typeof parsed.checksum === 'string' ? parsed.checksum : undefined,
         name: typeof parsed.name === 'string' ? parsed.name : undefined,
         appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : undefined,
+        pulseFormat: parsed.pulseFormat === PUBLISHED_MP4_FORMAT ? PUBLISHED_MP4_FORMAT : undefined,
         ...(parsed.context !== undefined ? { context: parsed.context } : {}),
         // A sidecar from before the flag existed: finished means nothing to replay; still
         // uploading means its completion hasn't happened yet.
@@ -476,6 +478,7 @@ export async function createS3Storage(opts: S3StorageOptions): Promise<S3Storage
     ...(sidecar.checksum ? { checksum: sidecar.checksum } : {}),
     ...(sidecar.name ? { name: sidecar.name } : {}),
     ...(sidecar.appVersion ? { appVersion: sidecar.appVersion } : {}),
+    ...(sidecar.pulseFormat ? { pulseFormat: sidecar.pulseFormat } : {}),
     ...(sidecar.context !== undefined ? { context: sidecar.context } : {}),
     ready: sidecar.status === 'ready',
     acknowledged: sidecar.acknowledged !== false,
@@ -504,6 +507,7 @@ export async function createS3Storage(opts: S3StorageOptions): Promise<S3Storage
     checksum,
     name,
     appVersion,
+    pulseFormat,
     context,
   }: ReserveUploadParams): Promise<string> => {
     const sidecar: Sidecar = {
@@ -516,6 +520,7 @@ export async function createS3Storage(opts: S3StorageOptions): Promise<S3Storage
       checksum,
       name,
       appVersion,
+      pulseFormat,
       ...(context !== undefined ? { context } : {}),
       acknowledged: false,
       converted: false,

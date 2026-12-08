@@ -85,6 +85,8 @@ export type PulseVaultPluginOptions = {
    * All extensions must include the leading dot and are matched case-insensitively.
    */
   allowedExtensions?: PulseVaultAllowedExtensionsInput;
+  /** Accept a published mp4-v1 video without companion files and preserve it through webReady. Enable only when downstream consumers support this form. Defaults to false. */
+  singleFileMp4?: boolean;
   /**
    * Cache-control options forwarded to `@fastify/send` for the GET route.
    * When omitted, `@fastify/send`'s defaults apply (`Cache-Control: public,
@@ -245,6 +247,7 @@ const app: FastifyPluginAsync<PulseVaultPluginOptions> = async (fastify, opts) =
     onUploadComplete: composeOnUploadComplete(opts.onUploadComplete, opts.onProjectUploadComplete),
     onArtifactEvent: opts.onArtifactEvent,
     issueViewLink: opts.issueViewLink,
+    singleFileMp4: opts.singleFileMp4,
     pulseShape: opts.pulseShape,
     reclaim: opts.reclaim,
     lockWhenReady: opts.lockWhenReady,

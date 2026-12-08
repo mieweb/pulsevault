@@ -12,7 +12,7 @@ import {
 } from './web-ready.js';
 import { consoleLogger, type PulseVaultLogger, type PulseVaultRequest } from './request.js';
 import type { PulseVaultArtifactMeta, PulseVaultStorage, UploadKind } from '../storage/types.js';
-import { uploadIdOf } from '../storage/types.js';
+import { isPublishedPoster, uploadIdOf } from '../storage/types.js';
 
 /**
  * What `onUploadComplete` is told about a finished upload. Everything the client sent in
@@ -36,6 +36,8 @@ export type PulseVaultUploadCompleteContext = {
   name?: string;
   /** The uploading app's version, when sent. */
   appVersion?: string;
+  /** Identifies a video with all its published annotations embedded in the original bytes. */
+  pulseFormat?: PulseVaultArtifactMeta['pulseFormat'];
   /** The host data the capability token carried (`issueCapabilityToken`'s `context`). */
   context?: unknown;
   /**
@@ -225,6 +227,7 @@ function contextFor(
     ...(meta?.relatedTo ? { relatedTo: meta.relatedTo } : {}),
     ...(meta?.name ? { name: meta.name } : {}),
     ...(meta?.appVersion ? { appVersion: meta.appVersion } : {}),
+    ...(meta?.pulseFormat ? { pulseFormat: meta.pulseFormat } : {}),
     ...(meta?.context !== undefined ? { context: meta.context } : {}),
     // What a conversion did, once one was recorded: a replayed hook gets it too, so a host that
     // names the file from it (an `.mp4` once a WebM was conformed) gets it right the second time.
@@ -311,10 +314,11 @@ export function createCompletionRunner(opts: CompletionRunnerOptions): Completio
    * `videoId`'s thumbnail: `'ready'` once one is stored (its pulse sent one, or one was made),
    * `'pending'` while one is still uploading — it may yet arrive, or be abandoned — else `'none'`.
    */
-  const thumbnailState = async (videoId: string): Promise<'ready' | 'pending' | 'none'> => {
+  const thumbnailState = async (video: PulseVaultArtifactMeta): Promise<'ready' | 'pending' | 'none'> => {
     let state: 'pending' | 'none' = 'none';
-    for await (const record of storage.listRelated!(videoId)) {
+    for await (const record of storage.listRelated!(video.artifactId)) {
       if (record.kind !== 'thumbnail') continue;
+      if (video.pulseFormat && !isPublishedPoster(video, await describe(record.artifactId))) continue;
       if (record.ready) return 'ready';
       state = 'pending';
     }
@@ -347,7 +351,7 @@ export function createCompletionRunner(opts: CompletionRunnerOptions): Completio
     if (running) return running;
     const run = (async (): Promise<'done' | 'retry'> => {
       try {
-        const before = await thumbnailState(videoId);
+        const before = await thumbnailState(video);
         if (before !== 'none') return before === 'ready' ? 'done' : 'retry';
         const localPath = await (storage as LocalPathStorage).getLocalPath?.(videoId);
         if (typeof localPath !== 'string') return 'done';
@@ -355,7 +359,7 @@ export function createCompletionRunner(opts: CompletionRunnerOptions): Completio
         if (!bytes) return 'retry';
         // A client thumbnail that arrived while the frame was made: no poster needed. One that
         // lands after this check still wins, in `getPulse`, over the `generated` poster.
-        const after = await thumbnailState(videoId);
+        const after = await thumbnailState(video);
         if (after !== 'none') return after === 'ready' ? 'done' : 'retry';
         // Refused when the video was deleted or uploaded again meanwhile: not done, so the next
         // ask for its poster tries the video as it is then.
@@ -480,14 +484,22 @@ export function createCompletionRunner(opts: CompletionRunnerOptions): Completio
             resolve(fresh.webReady);
             return;
           }
-          const localPath = await (storage as LocalPathStorage).getLocalPath?.(ctx.artifactId);
+          // The published file is the download of record. Skip conversion on every pass,
+          // including replay after a restart or after the host turns the capability off.
+          const localPath = fresh.pulseFormat
+            ? undefined
+            : await (storage as LocalPathStorage).getLocalPath?.(ctx.artifactId);
           // `install: false`: the file is installed by the record below, under the adapter's
           // lock and conditions, never renamed over the stored file from here. Only with a
           // generation: a conversion takes long enough for the id to be removed and uploaded
           // again, and without one the record couldn't tell this upload from that one.
           const { outputPath, ...result } =
             typeof localPath !== 'string'
-              ? { action: 'skipped' as const, reason: 'no local path for this artifact', outputPath: undefined }
+              ? {
+                  action: 'skipped' as const,
+                  reason: fresh.pulseFormat ? 'preserving the published MP4' : 'no local path for this artifact',
+                  outputPath: undefined,
+                }
               : !fresh.generation
                 ? { action: 'skipped' as const, reason: 'the storage adapter keeps no generation for this upload', outputPath: undefined }
                 : await (async () => {
@@ -546,6 +558,7 @@ export function createCompletionRunner(opts: CompletionRunnerOptions): Completio
       // Routed in the light lane: a video re-encode moves to the heavy lane, anything else runs
       // here. A file that can't be looked at runs here too, and the job skips it at once.
       void light.run(async () => {
+        if (ctx.pulseFormat) return job();
         // A check that can't finish counts as a re-encode: the job's own look might find one, and
         // a re-encode never runs outside the `concurrency` slots.
         let reencode = true;
