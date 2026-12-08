@@ -320,6 +320,12 @@ Single-file uploads marked `pulseFormat: mp4-v1` retain their original bytes. Th
 conversion, completion replay and the migration script all skip rewriting them. This also
 applies after the host disables `singleFileMp4`. Generate any playback renditions separately.
 
+For a rolling upgrade, leave `singleFileMp4` off until every instance serving that upload
+prefix, completion worker, and offline migration tool understands `mp4-v1`. Discovery and
+the eventual TUS request can land on different instances. An older server ignores the marker,
+and an older converter can overwrite published metadata. Keep updated workers and migration
+tools for workspaces containing publications, including after turning off new single-file uploads.
+
 **Existing artifacts** — uploads that landed before `webReady` was on are
 conformed once with the bundled migration script. Stop the server while it
 runs (the server caches each artifact's extension, which a container change
