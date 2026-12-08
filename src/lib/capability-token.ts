@@ -23,10 +23,9 @@ export type CapabilityTokenClaims = {
   /** Issuing deployment's identity, e.g. `"https://vault.acme-hospital.org"`. */
   issuer: string;
   /**
-   * `"view"` on a view token (`issueViewToken`): it only opens artifacts. Absent on the
-   * capability token an upload uses.
+   * A view token only opens artifacts. A paired upload requires server-side owner attribution.
    */
-  use?: 'view';
+  use?: 'view' | 'paired-upload';
   /**
    * The host's key for the place this upload goes to (`issueCapabilityToken`'s `ref`), 1–200
    * characters. A client reads it from the token of a pairing link (PROTOCOL.md §3.1, §5.6), so
@@ -152,6 +151,15 @@ export function issueCapabilityToken(
   secret: string,
   opts: IssueCapabilityTokenOptions,
 ): string {
+  return issueTimedCapabilityToken(artifactId, secret, opts).token;
+}
+
+/** The same signed token and its exact expiry for a reservation response. */
+export function issueTimedCapabilityToken(
+  artifactId: string,
+  secret: string,
+  opts: IssueCapabilityTokenOptions & { use?: 'paired-upload' },
+): { token: string; expiresAt: number } {
   if (opts.ref !== undefined && !isRef(opts.ref)) {
     throw new TypeError(
       `issueCapabilityToken: \`ref\` must be a non-empty, well-formed string of at most ${MAX_REF_LENGTH} characters`,
@@ -164,12 +172,13 @@ export function issueCapabilityToken(
     exp: now + (opts.expirySeconds ?? DEFAULT_EXPIRY_SECONDS),
     kid: opts.keyId,
     issuer: opts.issuer,
+    ...(opts.use === 'paired-upload' && { use: opts.use }),
     ...(opts.ref !== undefined ? { ref: opts.ref } : {}),
     // Round-tripped through JSON so the claim is exactly what a verifier will read back.
     ...(opts.context !== undefined ? { ctx: JSON.parse(encodeContext(opts.context)) } : {}),
   };
   const payload = base64urlEncode(JSON.stringify(claims));
-  return `${payload}.${sign(payload, secret)}`;
+  return { token: `${payload}.${sign(payload, secret)}`, expiresAt: claims.exp };
 }
 
 export type IssueViewTokenOptions = {
@@ -232,7 +241,7 @@ function verifyToken(
   lookupSecret: LookupSecret,
   opts: VerifyCapabilityTokenOptions,
   use: 'upload' | 'view',
-): { artifactId: string; exp: number; ref?: string; context?: unknown } | null {
+): { artifactId: string; exp: number; ref?: string; context?: unknown; paired?: true } | null {
   const dot = token.indexOf('.');
   if (dot < 0) return null;
   const payload = token.slice(0, dot);
@@ -260,7 +269,7 @@ function verifyToken(
     return null;
   }
   // A view token is never an upload capability, and vice versa.
-  if (use === 'view' ? claims.use !== 'view' : claims.use !== undefined) return null;
+  if (use === 'view' ? claims.use !== 'view' : claims.use !== undefined && claims.use !== 'paired-upload') return null;
 
   const secret = lookupSecret(claims.kid);
   if (!secret) return null;
@@ -285,6 +294,7 @@ function verifyToken(
   return {
     artifactId: claims.artifactId,
     exp: claims.exp,
+    ...(claims.use === 'paired-upload' && { paired: true as const }),
     // The server never acts on `ref`, so one that isn't a usable key (a token minted elsewhere
     // with the same secret) is left out, not a reason to refuse the token.
     ...(isRef(claims.ref) ? { ref: claims.ref } : {}),
@@ -306,11 +316,12 @@ export function verifyCapabilityToken(
   token: string,
   lookupSecret: LookupSecret,
   opts: VerifyCapabilityTokenOptions,
-): { artifactId: string; ref?: string; context?: unknown } | null {
+): { artifactId: string; ref?: string; context?: unknown; paired?: true } | null {
   const verified = verifyToken(token, lookupSecret, opts, 'upload');
   if (!verified) return null;
   return {
     artifactId: verified.artifactId,
+    ...(verified.paired && { paired: true as const }),
     ...(verified.ref !== undefined ? { ref: verified.ref } : {}),
     ...(verified.context !== undefined ? { context: verified.context } : {}),
   };
@@ -385,6 +396,11 @@ export function createCapabilityAuthorize(
       capability ?? (readOnly ? verifyViewToken(token, lookupSecret, opts) : null);
     if (!verified) {
       throw Object.assign(new Error('Invalid or expired capability token'), { statusCode: 403 });
+    }
+    if (capability?.paired && ctx.phase === 'create' &&
+        (!ctx.context || typeof ctx.context !== 'object' || !('ownerId' in ctx.context) ||
+         typeof ctx.context.ownerId !== 'string' || !ctx.context.ownerId)) {
+      throw Object.assign(new Error('Paired upload owner unavailable'), { statusCode: 403 });
     }
     if (pulseShape && ctx.phase === 'create') {
       // The shape of a pulse: the token names the video, and only the video is created under

@@ -1,3 +1,4 @@
+import type { UploadPairings } from './lib/upload-pairings.js';
 import type { FastifyPluginAsync } from 'fastify';
 import fp from 'fastify-plugin';
 import pulseVaultRoutes, { type PulseVaultAuthorize, type PulseVaultCore } from './routes/pulsevault.js';
@@ -152,6 +153,8 @@ export type PulseVaultPluginOptions = {
    * tokens, use `createViewLinkIssuer`, whose `expirySeconds` can be decided per link.
    */
   issueViewLink?: PulseVaultIssueViewLink;
+  /** Host-issued, revocable upload pairings. Requires an upload-token authorizer. */
+  pairedReservations?: UploadPairings;
   /**
    * Optional cleanup of abandoned uploads, off unless set. Every `sweepIntervalSeconds` (default
    * an hour) it removes an upload still unfinished `abandonedAfterSeconds` after it started — a
@@ -247,6 +250,7 @@ const app: FastifyPluginAsync<PulseVaultPluginOptions> = async (fastify, opts) =
     onUploadComplete: composeOnUploadComplete(opts.onUploadComplete, opts.onProjectUploadComplete),
     onArtifactEvent: opts.onArtifactEvent,
     issueViewLink: opts.issueViewLink,
+    pairedReservations: opts.pairedReservations,
     singleFileMp4: opts.singleFileMp4,
     pulseShape: opts.pulseShape,
     reclaim: opts.reclaim,
@@ -347,3 +351,5 @@ export type { PulseVaultAuthorizeResult } from './lib/authorize.js';
 export type { PulseVaultUploadCompleteContext } from './lib/pulsevaultTus.js';
 export type { PulseVaultWebReadyOptions, PulseVaultReplayOptions } from './lib/completion.js';
 export { MAX_CONTEXT_BYTES } from './lib/capability-token.js';
+
+export { createSqliteUploadPairings, type UploadPairings } from './lib/upload-pairings.js';

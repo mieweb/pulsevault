@@ -507,6 +507,45 @@ graph LR
           </section>`;
       }
 
+      function AccountPairings() {
+        const [pairings, refresh] = usePolledJson("/account/upload-pairings", 10000);
+        const [invitation, setInvitation] = useState(null);
+        const [busy, setBusy] = useState(false);
+        const [error, setError] = useState("");
+        async function change(id) {
+          setBusy(true);
+          setError("");
+          try {
+            const path = "/account/upload-pairings" + (id ? "/" + encodeURIComponent(id) : "");
+            const result = await fetch(path, { method: id ? "DELETE" : "POST" });
+            if (!result.ok) throw new Error("Your pairing could not be updated. Reload and try again.");
+            if (!id) setInvitation(await result.json());
+            else if (invitation?.pairingId === id) setInvitation(null);
+            refresh();
+          } catch (e) {
+            setError(e.message);
+          } finally {
+            setBusy(false);
+          }
+        }
+        return html`
+          <section><div className="panel">
+            <h2>Paired uploads to your account</h2>
+            <p>Connect Pulse to send future uploads to this account until the Vault’s expiry date.</p>
+            <button className="btn btn-primary" disabled=${busy} onClick=${() => change()}>Pair this account with Pulse</button>
+            ${invitation && html`<div>
+              <img className="qr" width="200" height="200" src=${invitation.qr} alt="Account pairing QR code" />
+              <a href=${invitation.link}>Open pairing in Pulse</a>
+              <p>Scan or open by ${new Date(invitation.codeExpiresAt * 1000).toLocaleTimeString()}.</p>
+            </div>`}
+            ${Array.isArray(pairings) && pairings.map(p => html`<div className="top-row" key=${p.pairingId}>
+              <span>${p.pending ? "Awaiting pairing" : "Paired device"} · access until ${new Date(p.expiresAt * 1000).toLocaleString()}</span>
+              <button className="btn btn-ghost" disabled=${busy} onClick=${() => change(p.pairingId)}>Revoke</button>
+            </div>`)}
+            ${error && html`<p role="alert">${error}</p>`}
+          </div></section>`;
+      }
+
       function EventRow({ event }) {
         const cls = event.phase === "complete" ? "success" : event.phase === "reject" ? "warning" : "off";
         const detail = event.reason
@@ -621,6 +660,7 @@ graph LR
           ${session?.user &&
           html`<${Fragment}>
             <${PairPanel} onAuth=${setAuth} />
+            ${caps?.pairedReservations && html`<${AccountPairings} key=${session.user.id} />`}
             <${EventsPanel} />
           <//>`}
 

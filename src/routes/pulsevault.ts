@@ -1,3 +1,4 @@
+import type { UploadPairings } from '../lib/upload-pairings.js';
 import { createRequire } from 'node:module';
 import type {
   FastifyPluginAsync,
@@ -57,6 +58,8 @@ export type PulseVaultRoutesOptions = {
   onUploadComplete?: PulseVaultOnUploadComplete;
   onArtifactEvent?: PulseVaultOnArtifactEvent;
   issueViewLink?: PulseVaultIssueViewLink;
+  /** Host-issued, revocable upload pairings. Requires an upload-token authorizer. */
+  pairedReservations?: UploadPairings;
   pulseShape?: boolean;
   singleFileMp4?: boolean;
   reclaim?: { idleSeconds?: number } | false;
@@ -319,6 +322,7 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     onUploadComplete,
     onArtifactEvent,
     issueViewLink,
+    pairedReservations,
     singleFileMp4,
     pulseShape,
     reclaim,
@@ -344,6 +348,7 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     onUploadComplete,
     onArtifactEvent,
     issueViewLink,
+    pairedReservations,
     singleFileMp4,
     pulseShape,
     reclaim,
@@ -378,6 +383,23 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     schema: tusRouteSchema,
     handler: tusHandler,
   });
+
+  for (const operation of ['redeem', 'reservations'] as const) {
+    const grant = operation === 'redeem';
+    const schema: OpenApiRouteSchema = {
+      tags: ['pulsevault'],
+      summary: grant ? 'Redeem a single-use pairing code' : 'Reserve an upload with a paired grant',
+      description: 'Optional pairedReservations capability. Send the credential only as an Authorization bearer header.',
+      response: {
+        [grant ? 200 : 201]: protocolSchema(grant ? 'pairing-grant' : 'paired-reservation'),
+        401: pulseVaultErrorResponse, 403: pulseVaultErrorResponse, 404: pulseVaultErrorResponse,
+      },
+    };
+    fastify.post(`/pairings/${operation}`, { schema }, async (request, reply) => {
+      reply.hijack();
+      await core.handlePairing(request.raw, reply.raw, operation);
+    });
+  }
 
   fastify.get('/capabilities', { schema: capabilitiesSchema }, async (request, reply) => {
     reply.hijack();

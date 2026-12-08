@@ -79,6 +79,7 @@ model Verification {
 // reconciled from disk at boot.
 model Artifact {
   artifactId       String   @id @map("artifact_id")
+  ownerId          String?  @map("owner_id")
   kind             String
   filename         String
   ext              String

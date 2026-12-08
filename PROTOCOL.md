@@ -3,7 +3,7 @@
 <!-- BEGIN GENERATED: protocol-version (from package.json pulseProtocol — edit that, then run `npm run protocol`) -->
 | | |
 |---|---|
-| Spec revision | `2.8` |
+| Spec revision | `2.10` |
 | Protocol majors accepted | 2 |
 <!-- END GENERATED: protocol-version -->
 
@@ -50,6 +50,7 @@ Its JSON body is defined by
 | `maxUploadSize` | number | Yes | Largest artifact the server accepts, in bytes. |
 | `checksum` | object | Yes | Checksum algorithms accepted in `Upload-Metadata.checksum`. |
 | `singleFileMp4` | boolean | No | Since 2.8. True when the server accepts a single published Pulse MP4 (mp4-v1) and preserves its original bytes. Clients use the related-artifact upload when false or absent. |
+| `pairedReservations` | `true` | No | When true, the host accepts one-time pairing codes for reusable upload grants and issues fresh upload reservations to their holders (§2.1). |
 | `viewLinks` | boolean | No | Whether `POST {prefix}/artifacts/<id>/view-link` mints read-only view links (§6.4). Absent before protocol 2.2, which a client treats as false. |
 <!-- END GENERATED: capabilities -->
 
@@ -67,6 +68,41 @@ client MUST treat an absent or empty list as "no checksum verification".
 A server response to this endpoint MUST NOT include any secret. Every other
 response from the server MUST include a `Protocol-Version` header carrying
 the integer from `protocolVersion`.
+
+### 2.1 Reusable upload pairings (optional)
+
+A host that supports repeated, attributed uploads advertises `pairedReservations: true`.
+From a host-authenticated account, the operator issues a short-lived, single-use link
+with exactly `v=1`, `server`, and `pairingCode`. Use the pulsecam query or the HTTPS
+fragment described in §3. It carries no account identifier, upload token, or artifact ID.
+The server base uses HTTPS (HTTP only for literal loopback development or localhost).
+Treat the link as secret until redeemed or expired. The host decides which account
+owns it and may revoke it before or after redemption.
+
+After the person confirms the Vault, the client checks compatibility and this capability.
+It sends no body and uses only the Authorization bearer header on both operations:
+
+| Method and path under the server base | Bearer credential | Success |
+|---|---|---|
+| `POST /pairings/redeem` | Single-use pairing code | `200 { server, token, expiresAt }` |
+| `POST /pairings/reservations` | Reusable grant from redemption | `201 { server, artifactId, token, expiresAt }` |
+
+The code and grant are independent opaque base64url strings, 43–512 characters,
+generated with at least 32 cryptographically random bytes. The server atomically consumes
+a code once, checks grant expiry and revocation on every reservation, and attributes
+the reserved artifact to the owner kept server-side. `expiresAt` is absolute Unix time
+in seconds. Revocation stops future reservations. Each already issued upload credential
+has its own expiry. Every successful reservation has a fresh artifact UUID and a separate
+artifact-scoped upload capability (§5), so the grant itself is never used to transfer media.
+The reference signer marks a paired upload token with `use: "paired-upload"`. On create,
+its verifier requires an owner from the server-side reservation. Missing pairing state cannot
+turn an account upload into an unattributed upload. The responses contain no account identity and use `Cache-Control: no-store`.
+
+Clients must validate the exact server base in both responses, reject redirects, and send
+these secrets only to the confirmed Vault. A missing credential receives 401, a refused,
+expired, consumed or revoked credential 403, and an unsupported operation 404. After a
+lost redemption response the operator can issue a new link. Playback links independently
+require `viewLinks` (§6.4).
 
 ## 3. Pairing (deep link)
 
@@ -601,6 +637,9 @@ a server it paired with earlier: a server can be upgraded in between.
 | [`capabilities.schema.json`](protocol/schemas/capabilities.schema.json) | GET /capabilities response |
 | [`capability-token.schema.json`](protocol/schemas/capability-token.schema.json) | Capability token claims |
 | [`deep-link.schema.json`](protocol/schemas/deep-link.schema.json) | Pairing link parameters |
+| [`enrollment-link.schema.json`](protocol/schemas/enrollment-link.schema.json) | Upload pairing enrollment link parameters |
+| [`paired-reservation.schema.json`](protocol/schemas/paired-reservation.schema.json) | Upload reservation for a paired device |
+| [`pairing-grant.schema.json`](protocol/schemas/pairing-grant.schema.json) | Reusable upload grant |
 | [`pulse-client.schema.json`](protocol/schemas/pulse-client.schema.json) | Pulse-Client request header |
 | [`upload-metadata.schema.json`](protocol/schemas/upload-metadata.schema.json) | TUS Upload-Metadata keys |
 | [`view-link.schema.json`](protocol/schemas/view-link.schema.json) | POST /artifacts/<id>/view-link response |
@@ -620,6 +659,7 @@ a server it paired with earlier: a server can be upgraded in between.
 | 2.6 | Added `progress` to the status response (§6.5): how far a running conversion has got. |
 | 2.7 | Added link hints (§3.1): the capability token's `ref` claim (§5.4), which a client reads to know the place an upload is for, and the optional pairing link parameters `label`, `name`, `app` and `return`. Wrote down what a client reads from a token, when two links are for the same place, which is newer, and when a client may trust what it read (§5.6), and how a link's parameters are encoded (§3). |
 | 2.8 | Added optional `singleFileMp4` capability (§2) and `pulseFormat: mp4-v1` on a single published video anchor (§8). Related-artifact uploads continue to work. |
+| 2.10 | Added opt-in reusable upload pairings, one-time code redemption and account-attributed reservations (§2.1). |
 
 ## 8. Artifact relationships (`relatedTo`)
 

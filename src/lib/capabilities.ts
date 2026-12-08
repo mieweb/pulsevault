@@ -22,6 +22,7 @@ export type PulseVaultCapabilities = {
   viewLinks: boolean;
   /** Whether a published mp4-v1 anchor is sufficient without companion uploads. */
   singleFileMp4: boolean;
+  pairedReservations?: true;
 };
 
 /**
@@ -35,6 +36,7 @@ export function buildCapabilities(input: {
   maxUploadSize: number;
   viewLinks: boolean;
   singleFileMp4: boolean;
+  pairedReservations?: boolean;
 }): PulseVaultCapabilities {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -46,6 +48,7 @@ export function buildCapabilities(input: {
     maxUploadSize: input.maxUploadSize,
     checksum: { algorithms: ['sha256', 'sha1', 'md5'] },
     viewLinks: input.viewLinks,
+    ...(input.pairedReservations && { pairedReservations: true as const }),
     singleFileMp4: input.singleFileMp4,
   };
 }

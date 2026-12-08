@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mieweb/pulsevault/blob/main/protocol/schemas/pairing-grant.schema.json",
+  "title": "Reusable upload grant",
+  "description": "The result of redeeming an operator-issued one-time code (\u00a72.1).",
+  "type": "object",
+  "required": [
+    "server",
+    "token",
+    "expiresAt"
+  ],
+  "properties": {
+    "server": {
+      "type": "string",
+      "format": "uri",
+      "description": "Full operator-configured base URL, including prefix."
+    },
+    "token": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43,512}$",
+      "description": "Opaque bearer grant. Keep in protected credential storage."
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Expiry in whole Unix seconds."
+    }
+  }
+}
