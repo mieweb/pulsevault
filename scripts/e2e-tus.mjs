@@ -58,6 +58,66 @@ async function waitForReady(child, timeoutMs = 15_000) {
   child.stderr.off("data", onData);
 }
 
+async function checkAccountPairing(cookie) {
+  const path = BASE + "/account/upload-pairings";
+  const issue = headers => fetch(path, { method: "POST", headers });
+  assert.equal((await issue({ origin: BASE })).status, 401);
+  assert.equal((await issue({ cookie, origin: "https://other.example" })).status, 403);
+  const created = await issue({ cookie, origin: BASE });
+  assert.equal(created.status, 201);
+  const { link, pairingId, codeExpiresAt, grantExpiresAt } = await created.json();
+  assert.equal(codeExpiresAt, grantExpiresAt, "a short grant caps the lifetime of its single-use link");
+  assert.ok(grantExpiresAt <= Math.floor(Date.now() / 1000) + 60);
+  const peerCredentials = { email: "e2e-peer@example.test", password: "e2e-password-123", name: "Peer" };
+  const login = action => fetch(BASE + "/api/auth/" + action + "/email", {
+    method: "POST", headers: { origin: BASE, "content-type": "application/json" },
+    body: JSON.stringify(peerCredentials),
+  });
+  let peer = await login("sign-up");
+  if (!peer.ok) peer = await login("sign-in");
+  assert.ok(peer.ok);
+  const peerCookie = peer.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
+  const list = async cookie => (await fetch(path, { headers: { cookie } })).json();
+  assert.ok((await list(cookie)).some(row => row.pairingId === pairingId && row.pending));
+  assert.ok(!(await list(peerCookie)).some(row => row.pairingId === pairingId));
+  const revoke = cookie => fetch(path + "/" + pairingId, { method: "DELETE", headers: { cookie, origin: BASE } });
+  assert.equal((await revoke(peerCookie)).status, 404);
+  const post = (action, token) => fetch(PREFIX + "/pairings/" + action, {
+    method: "POST", headers: { authorization: "Bearer " + token },
+  });
+  const redemption = await post("redeem", new URLSearchParams(new URL(link).hash.slice(1)).get("pairingCode"));
+  assert.equal(redemption.status, 200);
+  const grant = await redemption.json();
+  assert.equal(grant.expiresAt, grantExpiresAt);
+  const reservation = await post("reservations", grant.token);
+  assert.equal(reservation.status, 201);
+  const { artifactId, token } = await reservation.json();
+  const bytes = makeMp4(100);
+  const create = await fetch(PREFIX + "/upload", {
+    method: "POST", headers: {
+      authorization: "Bearer " + token, "Tus-Resumable": "1.0.0", "Upload-Length": String(bytes.length),
+      "Upload-Metadata": "artifactId " + b64(artifactId) + ",filename " + b64("paired.mp4"),
+    },
+  });
+  assert.equal(create.status, 201);
+  const location = new URL(create.headers.get("location"), BASE);
+  const uploaded = await fetch(location, {
+    method: "PATCH", headers: { authorization: "Bearer " + token, "Tus-Resumable": "1.0.0",
+      "Content-Type": "application/offset+octet-stream", "Upload-Offset": "0" }, body: bytes,
+  });
+  assert.equal(uploaded.status, 204);
+  const gallery = async cookie => (await fetch(BASE + "/videos", { headers: { cookie } })).json();
+  assert.ok((await gallery(cookie)).some(row => row.artifactId === artifactId));
+  assert.ok(!(await gallery(peerCookie)).some(row => row.artifactId === artifactId));
+  const events = async cookie => (await fetch(BASE + "/events", { headers: { cookie } })).json();
+  assert.ok((await events(cookie)).some(event => event.artifactId === artifactId));
+  assert.ok(!(await events(peerCookie)).some(event => event.artifactId === artifactId));
+  assert.equal((await revoke(cookie)).status, 204);
+  assert.equal((await post("reservations", grant.token)).status, 403);
+  assert.equal((await fetch(location, { method: "DELETE", headers: { authorization: "Bearer " + token, "Tus-Resumable": "1.0.0" } })).status, 204);
+  console.log("  ✓ signed-in owner pairs, uploads and revokes; a different account sees neither the pairing nor the video");
+}
+
 async function main() {
   // The auth demo is Postgres-only (Prisma). Bring up its compose db service
   // (a no-op if it's already running — Docker is required for this e2e) and
@@ -100,6 +160,8 @@ async function main() {
       HOST: "127.0.0.1",
       PULSEVAULT_SECRET,
       PULSEVAULT_ISSUER: BASE,
+      PULSEVAULT_PAIRED_RESERVATIONS: "1",
+      PULSEVAULT_PAIRING_TTL_SECONDS: "60",
       DATABASE_URL,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -153,6 +215,9 @@ async function main() {
     const cookie = authRes.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
     assert.ok(cookie.length > 0, "sign-in should set a session cookie");
     console.log("  ✓ dashboard: /deeplinks without a session -> 401; Better Auth sign-in issues one");
+
+    assert.equal(caps.pairedReservations, true);
+    await checkAccountPairing(cookie);
 
     // 2c. Pairing — mints an artifactId + a real HMAC-signed capability token
     // (issueCapabilityToken), carried in the deep link exactly as a real

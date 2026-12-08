@@ -1,3 +1,4 @@
+import type { UploadPairings } from './lib/upload-pairings.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import send from '@fastify/send';
 import { fstat, ReadStream, type Stats } from 'node:fs';
@@ -104,6 +105,8 @@ export type PulseVaultCoreOptions = {
   onArtifactEvent?: PulseVaultOnArtifactEvent;
   /** Optional read-only view links. See the Fastify plugin's `issueViewLink` option for semantics. */
   issueViewLink?: PulseVaultIssueViewLink;
+  /** Host-issued, revocable upload pairings. Requires an upload-token authorizer. */
+  pairedReservations?: UploadPairings;
   /** Optional cleanup of abandoned uploads. See the Fastify plugin's `retention` option for semantics. */
   retention?: PulseVaultRetentionOptions;
   /**
@@ -166,6 +169,10 @@ export type PulseVaultCore = {
   shutdown: () => Promise<void>;
   /** Handles a TUS create/patch/head/delete request directly (any method under `/upload`). */
   handleTus: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  /** Handles the two opt-in pairing POST operations. */
+  handlePairing: (
+    req: IncomingMessage, res: ServerResponse, operation: 'redeem' | 'reservations',
+  ) => Promise<void>;
   /** Writes the `GET /capabilities` JSON payload. */
   handleCapabilities: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   /** Resolves and streams/redirects `GET /artifacts/:artifactId`. */
@@ -519,6 +526,8 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
 
   const { storage, basePath, maxUploadSize, cache, authorize, onArtifactEvent, issueViewLink } =
     options;
+  const pairings = options.pairedReservations;
+  if (pairings && !authorize) throw new TypeError('pairedReservations requires an authorize hook');
   const stripBasePath = options.stripBasePath ?? true;
   const allowedExtensions = normalizeAllowedExtensions(options.allowedExtensions);
   const singleFileMp4 = options.singleFileMp4 === true;
@@ -675,8 +684,19 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     }
 
     try {
+      let ownerId: string | null = null;
+      if (pairings && phase === 'create') {
+        ownerId = await pairings.ownerOf(artifactId);
+        // An issued anchor must remain available for its own video, even when another
+        // valid upload token tries to use that UUID for one of its related files.
+        if (ownerId !== null && (relatedTo || kind !== 'video')) {
+          throw Object.assign(new Error('Reserved video id'), { statusCode: 403 });
+        }
+        if (relatedTo) ownerId = await pairings.ownerOf(relatedTo);
+        if (ownerId !== null) fields.context = { ownerId };
+      }
       const result = await authorize(req, { phase, artifactId, kind, relatedTo, ...fields });
-      const context = phase === 'create' && result ? result.context : undefined;
+      const context = phase === 'create' ? fields.context ?? result?.context : undefined;
       return { ok: true, artifactId, kind, relatedTo, ...(context !== undefined ? { context } : {}) };
     } catch (err) {
       const statusCode = statusCodeOf(err, 403);
@@ -749,13 +769,44 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     }
   };
 
+  const handlePairing: PulseVaultCore['handlePairing'] = async (req, res, operation) => {
+    stampProtocolVersion(res);
+    res.setHeader('Cache-Control', 'no-store');
+    if (rejectOutdatedClient(req, res)) return;
+    if (!pairings) {
+      writeJson(res, 404, pulseVaultError('Upload pairings are unavailable'));
+      return;
+    }
+    const header = req.headers.authorization;
+    if (!header) {
+      writeJson(res, 401, pulseVaultError('Bearer credential required'));
+      return;
+    }
+    // Codes and grants are opaque base64url secrets with at least 256 bits of entropy.
+    const token = /^Bearer ([A-Za-z0-9_-]{43,512})$/i.exec(header)?.[1];
+    try {
+      const result = token
+        ? await (operation === 'redeem' ? pairings.redeem(token) : pairings.reserve(token))
+        : null;
+      if (!result) {
+        writeJson(res, 403, pulseVaultError('Pairing credential is unavailable'));
+        return;
+      }
+      writeJson(res, operation === 'redeem' ? 200 : 201, result);
+    } catch (err) {
+      failClosed(res, err, 'paired reservation');
+    }
+  };
+
   const handleCapabilities = async (_req: IncomingMessage, res: ServerResponse): Promise<void> => {
     stampProtocolVersion(res);
     try {
       writeJson(
         res,
         200,
-        buildCapabilities({ allowedExtensions, maxUploadSize, singleFileMp4, viewLinks: !!issueViewLink }),
+        buildCapabilities({
+          allowedExtensions, maxUploadSize, singleFileMp4, pairedReservations: !!pairings, viewLinks: !!issueViewLink,
+        }),
       );
     } catch (err) {
       failClosed(res, err, 'capabilities');
@@ -1168,6 +1219,10 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
       await handleCapabilities(req, res);
       return;
     }
+    if (req.method === 'POST' && (pathname === '/pairings/redeem' || pathname === '/pairings/reservations')) {
+      await handlePairing(req, res, pathname === '/pairings/redeem' ? 'redeem' : 'reservations');
+      return;
+    }
     const viewLinkMatch = pathname.match(/^\/artifacts\/([^/]+)\/view-link$/);
     if (viewLinkMatch?.[1] && req.method === 'POST') {
       await handleViewLink(req, res, viewLinkMatch[1]);
@@ -1207,6 +1262,7 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     },
     handleTus,
     handleCapabilities,
+    handlePairing,
     handleArtifactGet,
     handleViewLink,
     handleArtifactDelete,
@@ -1299,3 +1355,5 @@ export {
 } from './lib/checksum.js';
 export type { ChecksumAlgorithm, ParsedChecksum } from './lib/checksum.js';
 export { type PulseVaultRequest, type PulseVaultLogger } from './lib/request.js';
+
+export { createSqliteUploadPairings, type UploadPairings } from './lib/upload-pairings.js';

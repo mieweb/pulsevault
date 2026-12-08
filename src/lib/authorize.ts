@@ -33,7 +33,7 @@ export type PulseVaultAuthorizeContext = {
   ext?: string;
   /**
    * The host data the capability token carried when this artifact was created (see
-   * `issueCapabilityToken`'s `context`), read back from storage. Absent on `create`, where the
+   * `issueCapabilityToken`'s `context`), read back from storage. On a paired reservation create, the server supplies `{ ownerId }` from its database. For other creates the
    * token is being verified for the first time: the hook returns it instead (below).
    */
   context?: unknown;

@@ -234,6 +234,8 @@ The plugin mounts the following routes under `prefix` (`@mieweb/pulsevault/core`
 | `POST` | `/pulsevault/upload` | Create a TUS upload session |
 | `PATCH` / `HEAD` / `DELETE` \* | `/pulsevault/upload/:id` | Upload chunks, probe offset, delete the upload (TUS) |
 | `GET` | `/pulsevault/artifacts/:artifactId` | Stream or redirect to the uploaded artifact (any kind) |
+| `POST` | `/pulsevault/pairings/redeem` | Redeem a single-use code from the signed-in host (only with [reusable upload pairings](#reusable-upload-pairings)) |
+| `POST` | `/pulsevault/pairings/reservations` | Use a paired grant to obtain one scoped upload credential |
 | `POST` | `/pulsevault/artifacts/:artifactId/view-link` | Mint a read-only view link to a finished artifact (only with [`issueViewLink`](#issueviewlink)) |
 | `GET` | `/pulsevault/artifacts/:artifactId/status` | Where an upload is: `uploading` (with progress), `processing`, `ready`, plus the host's recorded outcome (see [Status, outcome and pulses](#status-outcome-and-pulses)) |
 | `GET` | `/pulsevault/artifacts/:artifactId/poster` | A video's poster frame: the finished thumbnail `relatedTo` it, served like the artifact route |
@@ -262,6 +264,7 @@ type PulseVaultPluginOptions = {
   validatePayload?: PulseVaultValidatePayload;          // runs for every kind; branch on ctx.kind
   onUploadComplete?: PulseVaultOnUploadComplete;        // runs for every kind; branch on ctx.kind; at-least-once
   onArtifactEvent?: PulseVaultOnArtifactEvent;          // low-frequency hook for metrics + audit logging
+  pairedReservations?: UploadPairings;                  // reusable grants issued from an authenticated host
   issueViewLink?: PulseVaultIssueViewLink;              // read-only view links
   retention?: { abandonedAfterSeconds: number; sweepIntervalSeconds?: number };
   pulseShape?: boolean;                                 // default true: creates must have the shape of a pulse
@@ -654,6 +657,71 @@ The protocol this release implements is `pulseProtocol` in `package.json` — th
 - **Clients say what they speak.** A client may send `Pulse-Client: Pulse/2.1.0 (45; ios); protocol=1-2`. If its newest protocol is older than `min`, uploads and artifact requests get `426 Upgrade Required` with the supported range; `/capabilities` always answers. Without the header nothing changes.
 - **The protocol lives in `protocol/`.** `protocol/schemas/*.schema.json` define `/capabilities`, pairing links, `Upload-Metadata`, the beat manifest, capability-token claims and `Pulse-Client`. `protocol/openapi.json` is generated from the plugin's route schemas. The field tables in `PROTOCOL.md` are generated from the same files: edit a schema or a route, then `npm run protocol`.
 - **CI enforces the rules** (`npm run protocol:check`, `scripts/check-protocol.mjs`): anything changed under `protocol/` needs a `pulseProtocol.version` bump, a breaking change needs a major bump ([oasdiff](https://github.com/oasdiff/oasdiff) decides for the HTTP routes), and `PROTOCOL.md` needs a history row for the new version. CI also runs the Pulse app's own contract suite against every PR's build; a PR that changes the server and the app together names the app branch with a `Pulse-Ref: <branch>` line in its description.
+
+## Reusable upload pairings
+
+A signed-in host can offer “Pair this device” to let the same user send future Pulses to
+their account. Enable the SQLite implementation on Node 24, using a private database on
+durable storage shared by all Vault worker processes on the same machine. Pass the
+full public Vault base URL, including its path prefix. Its value comes from operator configuration.
+
+```js
+import { DatabaseSync } from 'node:sqlite';
+import pulseVault, {
+  createCapabilityAuthorize, createSqliteUploadPairings, createViewLinkIssuer,
+} from '@mieweb/pulsevault';
+
+const database = new DatabaseSync('/var/lib/pulsevault/pairings.sqlite');
+const signing = { keyId, secret, issuer }; // the host's existing server-side upload signing keys
+const pairedReservations = createSqliteUploadPairings({ database, server, ...signing });
+await app.register(pulseVault, {
+  prefix: '/pulsevault', storage, maxUploadSize, pairedReservations,
+  authorize: createCapabilityAuthorize(kid => kid === keyId ? secret : null, { issuer }),
+  issueViewLink: createViewLinkIssuer({ ...signing, expirySeconds: 86400 }),
+});
+```
+
+In the host's existing authenticated action, verify permission to pair a device for uploads.
+Take the owner from the verified session. For example, give the user five minutes to redeem
+a link and thirty days of new uploads from its issuance:
+
+```js
+const now = Math.floor(Date.now() / 1000);
+const { link, pairingId } = pairedReservations.issue({
+  ownerId: session.user.id,
+  codeExpiresAt: now + 300,
+  grantExpiresAt: now + 30 * 86400,
+  form: 'https', // or 'pulsecam'
+});
+// Show the link or its QR to this user. Keep pairingId in their device-management record.
+```
+
+The host can call `pairedReservations.revoke(pairingId)` from an authorized account
+or administrative action, including before redemption. Issuance and revocation are local
+host APIs. For self-service management list `pairedReservations.list(session.user.id)`
+and pass the verified account as the second argument to `revoke`. The public POST routes implement only redemption and reservation. Concurrent
+redemptions can produce one grant, and revoked/expired grants cannot create new reservations.
+Already issued upload tokens keep their individual expiry (30 minutes by default,
+configurable with `uploadTtlSeconds`). Store the SQLite file and sidecars alongside other
+private host state, and close the connection when the host stops.
+
+The code and grant contain independent random values. Neither the upload token nor the
+client-visible status includes the account ID. On upload creation the host authorizer
+receives `ctx.context.ownerId` from the reservation record, and can check the account's
+current permissions. PulseVault stores the owner with the artifact for later hooks, including
+completion and replay. A deployment with workers on different machines can implement
+`UploadPairings` using its shared database. Apply the checks atomically as described in
+[the pairing contract](PROTOCOL.md#21-reusable-upload-pairings-optional).
+
+The [authenticated Fastify reference host](examples/fastify-auth-demo/server.mjs) implements the
+full flow. Set `PULSEVAULT_PAIRED_RESERVATIONS=1` with an HTTPS issuer (or loopback for
+development). Set `PULSEVAULT_PAIRING_TTL_SECONDS` to the desired positive whole seconds
+from issuance (default 2592000, or 30 days). The enrollment link expires at the earlier of
+five minutes and the grant expiry. Sign in, then select **Pair this account with Pulse**. Scan or open the
+link on the phone. The dashboard lists and revokes that account's pairings and shows its
+paired uploads only to that account. Existing uploads without an owner keep their previous
+dashboard visibility. The reference host's SQLite file lives on its persistent upload volume.
+Apply the example's normal Prisma migrations before starting it.
 
 ## Capability tokens
 

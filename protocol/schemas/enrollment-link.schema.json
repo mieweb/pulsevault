@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mieweb/pulsevault/blob/main/protocol/schemas/enrollment-link.schema.json",
+  "title": "Upload pairing enrollment link parameters",
+  "description": "A one-time code issued in a signed-in host session (\u00a72.1). Use the pulsecam query or the HTTPS fragment. The code contains no owner identifiers.",
+  "type": "object",
+  "required": [
+    "v",
+    "server",
+    "pairingCode"
+  ],
+  "properties": {
+    "v": {
+      "type": "string",
+      "const": "1"
+    },
+    "server": {
+      "type": "string",
+      "format": "uri",
+      "description": "Full operator-configured base URL, including prefix."
+    },
+    "pairingCode": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43,512}$"
+    }
+  },
+  "additionalProperties": false
+}

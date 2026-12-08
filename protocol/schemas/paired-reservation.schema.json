@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mieweb/pulsevault/blob/main/protocol/schemas/paired-reservation.schema.json",
+  "title": "Upload reservation for a paired device",
+  "description": "The result of reserving an upload using a reusable paired grant (\u00a72.1).",
+  "type": "object",
+  "required": [
+    "server",
+    "token",
+    "expiresAt",
+    "artifactId"
+  ],
+  "properties": {
+    "server": {
+      "type": "string",
+      "format": "uri",
+      "description": "Full operator-configured base URL, including prefix."
+    },
+    "token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Short-lived upload capability scoped to this artifact family."
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Expiry in whole Unix seconds."
+    },
+    "artifactId": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

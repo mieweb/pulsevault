@@ -8,7 +8,7 @@
 import path from "node:path";
 import os from "node:os";
 import { readFileSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
@@ -36,6 +36,7 @@ import pulseVault, {
   verifyViewToken,
   createCapabilityAuthorize,
   createViewLinkIssuer,
+  createSqliteUploadPairings,
 } from "@mieweb/pulsevault";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -148,6 +149,25 @@ const auth = betterAuth({
 });
 
 // ---------------------------------------------------------------------------
+// Optional account pairing uses the same persistent local volume as the upload bytes.
+let pairedReservations;
+let pairingTtlSeconds;
+if (process.env.PULSEVAULT_PAIRED_RESERVATIONS === "1") {
+  const ttl = process.env.PULSEVAULT_PAIRING_TTL_SECONDS ?? "2592000";
+  pairingTtlSeconds = Number(ttl);
+  if (!/^[1-9]\d*$/.test(ttl) || !Number.isSafeInteger(pairingTtlSeconds) ||
+      !Number.isFinite(new Date(Date.now() + pairingTtlSeconds * 1000).getTime())) {
+    throw new TypeError("PULSEVAULT_PAIRING_TTL_SECONDS must be a positive whole number within the supported date range");
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const database = new DatabaseSync(path.join(dataDir, "pairings.sqlite"));
+  pairedReservations = createSqliteUploadPairings({
+    database, server: ISSUER + "/pulsevault", keyId: PULSEVAULT_KEY_ID, issuer: ISSUER, secret: PULSEVAULT_SECRET,
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Artifact index — the same database also indexes completed uploads, so
 // /videos is one query instead of re-reading every filesystem sidecar on
 // every request (O(uploads), forever). Rows are written once by
@@ -159,10 +179,11 @@ const artifactIndex = {
   upsert: (a) =>
     prismaClient.artifact.upsert({
       where: { artifactId: a.artifactId },
-      update: {},
+      update: { ownerId: a.ownerId },
       create: {
         artifactId: a.artifactId,
         kind: a.kind,
+        ownerId: a.ownerId,
         filename: a.filename,
         ext: a.ext,
         size: BigInt(a.size),
@@ -172,8 +193,10 @@ const artifactIndex = {
       },
     }),
   remove: (artifactId) => prismaClient.artifact.deleteMany({ where: { artifactId } }),
-  all: async () =>
-    (await prismaClient.artifact.findMany()).map((r) => ({
+  all: async (ownerId) =>
+    (await prismaClient.artifact.findMany({
+      where: ownerId === undefined ? undefined : { OR: [{ ownerId: null }, { ownerId }] },
+    })).map((r) => ({
       artifactId: r.artifactId,
       kind: r.kind,
       filename: r.filename,
@@ -207,6 +230,7 @@ async function readArtifactFromDisk(artifactId) {
   return {
     artifactId,
     kind,
+    ownerId: sidecar.context?.ownerId ?? null,
     filename: sidecar.filename ?? tusMeta?.metadata?.filename ?? `${artifactId}${ext}`,
     ext,
     size: artifactStat.size,
@@ -480,6 +504,36 @@ app.get(
 // The Pulse app icon (referenced by <link rel="icon"> on the pages) is now
 // served straight from public/favicon.png by @fastify/static above.
 
+if (pairedReservations) {
+  const dashboard = { preHandler: requireSignIn };
+  const write = { preHandler: [requireSignIn, async (req, reply) => {
+    if (req.headers.origin !== new URL(ISSUER).origin) {
+      return reply.code(403).send({ ok: false, error: "Use the signed-in Vault dashboard" });
+    }
+  }] };
+  app.get("/account/upload-pairings", dashboard, async (req, reply) => {
+    return reply.header("Cache-Control", "no-store").send(pairedReservations.list(req.session.user.id));
+  });
+  app.post("/account/upload-pairings", write, async (req, reply) => {
+    const now = Math.floor(Date.now() / 1000);
+    const codeExpiresAt = now + Math.min(300, pairingTtlSeconds);
+    const grantExpiresAt = now + pairingTtlSeconds;
+    const pairing = pairedReservations.issue({
+      ownerId: req.session.user.id, codeExpiresAt, grantExpiresAt,
+      form: "https",
+    });
+    return reply.header("Cache-Control", "no-store").code(201).send({
+      ...pairing, codeExpiresAt, grantExpiresAt, qr: await QRCode.toDataURL(pairing.link, { width: 224, margin: 1 }),
+    });
+  });
+  app.delete("/account/upload-pairings/:id", write, async (req, reply) => {
+    if (!pairedReservations.revoke(req.params.id, req.session.user.id)) {
+      return reply.code(404).send({ ok: false, error: "Pairing unavailable" });
+    }
+    return reply.code(204).send();
+  });
+}
+
 // Reserve an artifactId for an upload. The server owns ID generation so it
 // can later attach auth tokens, quotas, or other server-side state here.
 app.post(
@@ -538,7 +592,9 @@ app.get(
       },
     },
   },
-  async (_req, reply) => reply.send(recentEvents),
+  async (req, reply) => reply.header("Cache-Control", "private, no-store").send(
+    recentEvents.filter(event => !event.ownerId || event.ownerId === req.session.user.id),
+  ),
 );
 
 /**
@@ -653,10 +709,11 @@ app.get(
     // a tighter budget (the feed polls it every 8s, so 60/min is still generous).
     config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
   },
-  async (_req, reply) => {
+  async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
     // One indexed query — the artifact table replaces the per-request sidecar
     // crawl the no-auth demo does (see "Artifact index" above).
-    const artifacts = await artifactIndex.all();
+    const artifacts = await artifactIndex.all(req.session.user.id);
 
     // One watch token per pulse (session anchor = `relatedTo ?? artifactId`),
     // reused for every artifact in that pulse. A read-only view token: it opens
@@ -794,6 +851,7 @@ const validateVideo = createChecksumValidator(createMp4Sniffer(pulseStorage));
 await app.register(pulseVault, {
   prefix: "/pulsevault",
   storage: pulseStorage,
+  pairedReservations,
   maxUploadSize: 5 * 1024 * 1024 * 1024, // 5 GiB
   // Uploads a client abandoned (an app killed mid-upload) — and the captions, manifest or
   // thumbnail of a video that never finished — are removed after a day.
@@ -833,7 +891,15 @@ await app.register(pulseVault, {
   // in-memory feed `/events` exposes to the pairing page.
   onArtifactEvent: async (event) => {
     app.log.info(event, "pulsevault artifact event");
-    recordEvent(event);
+    // Keep activity for account-attributed artifacts in that account's dashboard.
+    // Removal runs after sidecars are deleted, before we drop the Postgres index row.
+    const meta = await pulseStorage.describeArtifact(event.artifactId);
+    const indexed = !meta && event.phase === "remove"
+      ? await prismaClient.artifact.findUnique({ where: { artifactId: event.artifactId }, select: { ownerId: true } })
+      : null;
+    const ownerId = meta?.context?.ownerId ?? indexed?.ownerId ??
+      pairedReservations?.ownerOf(meta?.relatedTo ?? event.artifactId);
+    recordEvent({ ...event, ownerId });
     // Deleted (by its uploader) or swept as abandoned (`retention`): drop it from the index.
     if (event.phase === "remove") await artifactIndex.remove(event.artifactId);
   },

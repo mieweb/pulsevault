@@ -3,7 +3,7 @@
   "info": {
     "title": "Pulse upload protocol",
     "description": "The HTTP surface of the Pulse upload protocol, as implemented by @mieweb/pulsevault. Generated from the plugin's route schemas — see PROTOCOL.md for the full contract.",
-    "version": "2.8"
+    "version": "2.10"
   },
   "components": {
     "schemas": {}
@@ -613,6 +613,233 @@
         }
       }
     },
+    "/pulsevault/pairings/redeem": {
+      "post": {
+        "summary": "Redeem a single-use pairing code",
+        "tags": [
+          "pulsevault"
+        ],
+        "description": "Optional pairedReservations capability. Send the credential only as an Authorization bearer header.",
+        "responses": {
+          "200": {
+            "description": "The result of redeeming an operator-issued one-time code (§2.1).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Reusable upload grant",
+                  "description": "The result of redeeming an operator-issued one-time code (§2.1).",
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "token",
+                    "expiresAt"
+                  ],
+                  "properties": {
+                    "server": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "Full operator-configured base URL, including prefix."
+                    },
+                    "token": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{43,512}$",
+                      "description": "Opaque bearer grant. Keep in protected credential storage."
+                    },
+                    "expiresAt": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Expiry in whole Unix seconds."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "error"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pulsevault/pairings/reservations": {
+      "post": {
+        "summary": "Reserve an upload with a paired grant",
+        "tags": [
+          "pulsevault"
+        ],
+        "description": "Optional pairedReservations capability. Send the credential only as an Authorization bearer header.",
+        "responses": {
+          "201": {
+            "description": "The result of reserving an upload using a reusable paired grant (§2.1).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Upload reservation for a paired device",
+                  "description": "The result of reserving an upload using a reusable paired grant (§2.1).",
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "token",
+                    "expiresAt",
+                    "artifactId"
+                  ],
+                  "properties": {
+                    "server": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "Full operator-configured base URL, including prefix."
+                    },
+                    "token": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Short-lived upload capability scoped to this artifact family."
+                    },
+                    "expiresAt": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Expiry in whole Unix seconds."
+                    },
+                    "artifactId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "error"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pulsevault/capabilities": {
       "get": {
         "summary": "Discover this deployment's protocol version and configuration",
@@ -705,6 +932,13 @@
                     "singleFileMp4": {
                       "type": "boolean",
                       "description": "Since 2.8. True when the server accepts a single published Pulse MP4 (mp4-v1) and preserves its original bytes. Clients use the related-artifact upload when false or absent."
+                    },
+                    "pairedReservations": {
+                      "type": "boolean",
+                      "description": "When true, the host accepts one-time pairing codes for reusable upload grants and issues fresh upload reservations to their holders (§2.1).",
+                      "enum": [
+                        true
+                      ]
                     },
                     "viewLinks": {
                       "type": "boolean",
