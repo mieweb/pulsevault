@@ -535,7 +535,7 @@ graph LR
             <button className="btn btn-primary" disabled=${busy} onClick=${() => change()}>Pair this account with Pulse</button>
             ${invitation && html`<div>
               <img className="qr" width="200" height="200" src=${invitation.qr} alt="Account pairing QR code" />
-              <a href=${invitation.link}>Open pairing in Pulse</a>
+              <a className="btn btn-ghost" href=${invitation.link}>Open pairing in Pulse</a>
               <p>Scan or open by ${new Date(invitation.codeExpiresAt * 1000).toLocaleTimeString()}.</p>
             </div>`}
             ${Array.isArray(pairings) && pairings.map(p => html`<div className="top-row" key=${p.pairingId}>
