@@ -21,6 +21,11 @@
       "default": "video",
       "description": "Artifact kind. Defaults to `video`."
     },
+    "pulseFormat": {
+      "type": "string",
+      "enum": ["mp4-v1"],
+      "description": "Since 2.8. Set to mp4-v1 on a single published MP4 video anchor after the server advertises singleFileMp4: true. Omit for the related-artifact upload."
+    },
     "relatedTo": {
       "type": "string",
       "format": "uuid",

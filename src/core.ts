@@ -38,7 +38,7 @@ import type {
   PulseVaultStorage,
   UploadKind,
 } from './storage/types.js';
-import { parseUploadKind, uploadIdOf } from './storage/types.js';
+import { isPublishedPoster, parseUploadKind, uploadIdOf } from './storage/types.js';
 import { normalizeAppVersion } from './lib/protocol.js';
 import {
   normalizeAllowedExtensions,
@@ -90,6 +90,8 @@ export type PulseVaultCoreOptions = {
   maxUploadSize: number;
   /** File extensions allowed per artifact kind. See the Fastify plugin's `allowedExtensions` for the full shape. */
   allowedExtensions?: PulseVaultAllowedExtensionsInput;
+  /** Accept a published mp4-v1 video without companion files and preserve it through webReady. Enable only when downstream consumers support this form. Defaults to false. */
+  singleFileMp4?: boolean;
   /** Cache-control options forwarded to `@fastify/send` for the GET route. */
   cache?: PulseVaultCoreCacheOptions;
   /** Optional authorization hook. See the Fastify plugin's `authorize` option for semantics. */
@@ -519,6 +521,10 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     options;
   const stripBasePath = options.stripBasePath ?? true;
   const allowedExtensions = normalizeAllowedExtensions(options.allowedExtensions);
+  const singleFileMp4 = options.singleFileMp4 === true;
+  if (singleFileMp4 && !allowedExtensions.video.includes('.mp4')) {
+    throw new TypeError('`singleFileMp4` requires .mp4 in `allowedExtensions.video`');
+  }
   const validatePayload = composeValidatePayload(
     options.validatePayload,
     options.validateProjectPayload,
@@ -570,6 +576,7 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     validatePayload,
     completion,
     onArtifactEvent,
+    singleFileMp4,
     pulseShape,
     reclaim,
     ...(lockWhenReady ? { isLocked: (artifactId: string) => isLocked(artifactId) } : {}),
@@ -748,7 +755,7 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
       writeJson(
         res,
         200,
-        buildCapabilities({ allowedExtensions, maxUploadSize, viewLinks: !!issueViewLink }),
+        buildCapabilities({ allowedExtensions, maxUploadSize, singleFileMp4, viewLinks: !!issueViewLink }),
       );
     } catch (err) {
       failClosed(res, err, 'capabilities');
@@ -1026,12 +1033,12 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
             : record.kind === 'project'
               ? 'manifest'
               : null;
-      if (!slot) continue;
+      if (!slot || (video.pulseFormat && slot !== 'thumbnail')) continue;
       // One per kind: a pulse uploads each once, and a retry that re-sent one is the newer —
       // by when it finished (`readyAt`), which later bookkeeping never moves. A thumbnail the
       // client sent beats one PulseVault made (`generated`), however late it landed.
       const meta = await describe(record.artifactId);
-      if (!meta) continue;
+      if (!meta || (video.pulseFormat && !isPublishedPoster(video, meta))) continue;
       const current = pulse[slot];
       if (current) {
         const byClient = (m: PulseVaultArtifactMeta): number => (m.generated ? 0 : 1);

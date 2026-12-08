@@ -3,7 +3,7 @@
 <!-- BEGIN GENERATED: protocol-version (from package.json pulseProtocol — edit that, then run `npm run protocol`) -->
 | | |
 |---|---|
-| Spec revision | `2.7` |
+| Spec revision | `2.8` |
 | Protocol majors accepted | 2 |
 <!-- END GENERATED: protocol-version -->
 
@@ -49,6 +49,7 @@ Its JSON body is defined by
 | `allowedExtensions` | object | Yes | Allowed file extensions per kind, lowercase with the leading dot. |
 | `maxUploadSize` | number | Yes | Largest artifact the server accepts, in bytes. |
 | `checksum` | object | Yes | Checksum algorithms accepted in `Upload-Metadata.checksum`. |
+| `singleFileMp4` | boolean | No | Since 2.8. True when the server accepts a single published Pulse MP4 (mp4-v1) and preserves its original bytes. Clients use the related-artifact upload when false or absent. |
 | `viewLinks` | boolean | No | Whether `POST {prefix}/artifacts/<id>/view-link` mints read-only view links (§6.4). Absent before protocol 2.2, which a client treats as false. |
 <!-- END GENERATED: capabilities -->
 
@@ -218,6 +219,7 @@ pairs) MUST be parsed for at least:
 | `artifactId` | string (uuid) | Yes | The artifact's id. For the video it's the pairing link's `artifactId`; related artifacts use a fresh UUID. Legacy aliases `videoid` and `projectid` are still accepted. |
 | `filename` | string | Yes | Original file name. Its extension must be allowed for `kind` (see `/capabilities`). |
 | `kind` | `video`, `project`, `captions`, `thumbnail` | No | Artifact kind. Defaults to `video`. |
+| `pulseFormat` | `mp4-v1` | No | Since 2.8. Set to mp4-v1 on a single published MP4 video anchor after the server advertises singleFileMp4: true. Omit for the related-artifact upload. |
 | `relatedTo` | string (uuid) | No | The artifact this one belongs to: the video, for its captions, beat manifest and thumbnail. A capability token for the video also authorizes artifacts related to it. |
 | `checksum` | string | No | `<algorithm>:<hex digest>` of the finished file, verified by servers that check checksums. |
 | `name` | string | No | Display title (the draft name), sent on the video. Display-only; servers trim and cap it. |
@@ -617,8 +619,30 @@ a server it paired with earlier: a server can be upgraded in between.
 | 2.5 | Added `webReady` to the status response (§6.5): what the server's conversion did. |
 | 2.6 | Added `progress` to the status response (§6.5): how far a running conversion has got. |
 | 2.7 | Added link hints (§3.1): the capability token's `ref` claim (§5.4), which a client reads to know the place an upload is for, and the optional pairing link parameters `label`, `name`, `app` and `return`. Wrote down what a client reads from a token, when two links are for the same place, which is newer, and when a client may trust what it read (§5.6), and how a link's parameters are encoded (§3). |
+| 2.8 | Added optional `singleFileMp4` capability (§2) and `pulseFormat: mp4-v1` on a single published video anchor (§8). Related-artifact uploads continue to work. |
 
 ## 8. Artifact relationships (`relatedTo`)
+
+### Single-file publication (protocol 2.8)
+
+A client that can write the [Pulse MP4 profile](https://mieweb.github.io/pulse/mp4-format.html)
+MAY upload the published video, beats, credits and any shared WebVTT captions in one
+MP4 when the destination advertises `singleFileMp4: true`. Create one TUS upload
+with the pairing link’s artifact ID, `kind: video`, a `.mp4` filename and
+`pulseFormat: mp4-v1`. Omit `relatedTo`. There are no companion uploads in
+this form. A receiver offering it MUST accept the anchor as complete on its own and
+preserve its original bytes for download. It MAY derive playback renditions,
+captions or posters separately. The marker identifies the client’s chosen format.
+It does not authenticate embedded credits or validate the file.
+
+If the capability is absent or false, a conforming client MUST use the existing
+related-artifact form below. Check the flag itself before a new upload. The
+protocol revision, accepted extensions and artifact kinds do not imply support.
+Keep a resumable upload in the form used at its creation. A server that
+advertises the new capability MUST still accept existing clients’ unmarked
+videos and related artifacts.
+
+### Related-artifact publication
 
 A pulse (a short composed of one or more recorded clips) uploads as **one
 video** — the session anchor, named by the pairing link's `artifactId` (§3) —

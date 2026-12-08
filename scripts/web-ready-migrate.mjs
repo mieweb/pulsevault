@@ -68,6 +68,12 @@ for (const sidecarFile of sidecarFiles) {
   if (kind !== "video" || status !== "ready") continue;
 
   const artifactId = path.basename(sidecarFile, ".json");
+  if (sidecar.pulseFormat === "mp4-v1") {
+    counts.skipped += 1;
+    processed += 1;
+    console.log(`preserved      ${artifactId}  (published MP4)`);
+    continue;
+  }
   const filePath = path.join(root, kind, `${artifactId}${sidecar.ext ?? ".mp4"}`);
   processed += 1;
 

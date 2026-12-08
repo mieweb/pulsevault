@@ -34,6 +34,9 @@ export const UPLOAD_KINDS = ['video', 'project', 'captions', 'thumbnail'] as con
 
 export type UploadKind = (typeof UPLOAD_KINDS)[number];
 
+/** Retain the negotiated publication format with the reservation for completion and replay. */
+export const PUBLISHED_MP4_FORMAT = 'mp4-v1';
+
 /**
  * Coerce a raw metadata/sidecar `kind` string to a known `UploadKind`, defaulting to `"video"`
  * (so pre-`kind` clients and older sidecars keep working). Use this everywhere a kind is parsed —
@@ -93,6 +96,8 @@ export type ReserveUploadParams = {
    * an operator can tell which app build produced a file. Display metadata only, like `name`.
    */
   appVersion?: string;
+  /** Authoritative publication bytes this server agreed to preserve. */
+  pulseFormat?: typeof PUBLISHED_MP4_FORMAT;
   /**
    * Opaque host data the capability token carried (`issueCapabilityToken`'s `context`: an owner,
    * a destination), as the `authorize` hook returned it for this create. Persisted verbatim so
@@ -123,6 +128,8 @@ export type PulseVaultArtifactMeta = {
   checksum?: string;
   name?: string;
   appVersion?: string;
+  /** Authoritative publication bytes this server agreed to preserve. */
+  pulseFormat?: typeof PUBLISHED_MP4_FORMAT;
   /** See `ReserveUploadParams.context`. */
   context?: unknown;
   /** `true` once the upload finished and is served. */
@@ -167,7 +174,15 @@ export type PulseVaultArtifactMeta = {
    * client uploaded. A client's own thumbnail always wins over one of these.
    */
   generated?: boolean;
+  /** Video reservation from which a generated poster was derived. */
+  relatedGeneration?: string;
 };
+
+/** A published MP4 can use a poster derived from its own bytes, even if a previous upload used the same artifact ID. */
+export function isPublishedPoster(video: PulseVaultArtifactMeta, poster: PulseVaultArtifactMeta | null): boolean {
+  return poster?.generated === true && poster.kind === 'thumbnail' && poster.relatedTo === video.artifactId &&
+    video.generation !== undefined && poster.relatedGeneration === video.generation;
+}
 
 /**
  * tus's id for an artifact's upload (`<kind>/<artifactId><ext>`), under the extension it was

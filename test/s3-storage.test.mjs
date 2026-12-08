@@ -405,10 +405,11 @@ test("kind=captions lands under captions/ with relatedTo recorded", async () => 
   }
 });
 
-test("onUploadComplete fires once with the right ctx", async () => {
+test("onUploadComplete fires once with the stored single-file MP4 marker on S3", async () => {
   const calls = [];
   const ctx = await startApp({
     pluginOptions: {
+      singleFileMp4: true,
       onUploadComplete: async (_req, info) => {
         calls.push(info);
       },
@@ -416,9 +417,11 @@ test("onUploadComplete fires once with the right ctx", async () => {
   });
   const id = randomUUID();
   try {
-    const { body } = await uploadFull(ctx.baseUrl, PREFIX, { artifactId: id, size: 2048 });
+    const { body } = await uploadFull(ctx.baseUrl, PREFIX, { artifactId: id, size: 2048, pulseFormat: "mp4-v1" });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].artifactId, id);
+    assert.equal(calls[0].pulseFormat, "mp4-v1");
+    assert.equal((await ctx.storage.describeArtifact(id)).pulseFormat, "mp4-v1");
     assert.equal(calls[0].kind, "video");
     assert.equal(calls[0].size, body.length);
     assert.equal(typeof calls[0].uploadId, "string");

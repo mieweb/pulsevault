@@ -58,6 +58,7 @@ export type PulseVaultRoutesOptions = {
   onArtifactEvent?: PulseVaultOnArtifactEvent;
   issueViewLink?: PulseVaultIssueViewLink;
   pulseShape?: boolean;
+  singleFileMp4?: boolean;
   reclaim?: { idleSeconds?: number } | false;
   lockWhenReady?: boolean;
   webReady?: PulseVaultWebReadyOptions | boolean;
@@ -318,6 +319,7 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     onUploadComplete,
     onArtifactEvent,
     issueViewLink,
+    singleFileMp4,
     pulseShape,
     reclaim,
     lockWhenReady,
@@ -342,6 +344,7 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     onUploadComplete,
     onArtifactEvent,
     issueViewLink,
+    singleFileMp4,
     pulseShape,
     reclaim,
     lockWhenReady,
