@@ -1051,7 +1051,8 @@ to link to Pulse's listings. See [assets/README.md](assets/README.md).
 ## Tests
 
 ```sh
-npm test                # the node:test suite against the built plugin
+npm test                # plugin and core tests on Node.js 22 or later
+npm run test:host       # public host tests on Node.js 24 or later (uses node:sqlite)
 npm run protocol:check  # protocol/openapi.json and PROTOCOL.md are up to date
 npm run protocol:compat # protocol changes follow the versioning rules (needs oasdiff on PATH)
 npm run e2e             # the auth demo end to end (needs Postgres; see scripts/e2e-tus.mjs)
