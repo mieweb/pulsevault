@@ -1,0 +1,21 @@
+# Public PulseVault
+
+The public origin is `https://pulse.os.mieweb.org`. A new client can publish a compiled Pulse and give someone a read-only playback link without creating an account.
+
+1. Read `GET /pulsevault/capabilities`. This host advertises `anonymousReservations: true` and `singleFileMp4: true`.
+2. Call `POST /pulsevault/reservations` for a new artifact ID and a short-lived upload credential. The response also has a same-device Pulse link. Keep the credential on the uploading device.
+3. Upload the compiled MP4 to the TUS endpoint with `kind: video` and `pulseFormat: mp4-v1`. The host serves the exact uploaded bytes, including embedded captions and chapters. Clients using the earlier format can upload the unmarked video and its related files as before. Call the video’s view-link endpoint and share the read-only playback URL. See the [protocol](../../PROTOCOL.md#21-anonymous-upload-reservations-optional).
+
+## Public allowance
+
+A source IP may start two distinct Pulses per rolling 24 hours. Each Pulse may contain up to 10 MiB in total. That limit applies to the compiled MP4 or, for the earlier format, to the sum of the video and its related files. Fetching a reservation, sending another part of the same Pulse, and resuming a transfer do not use another publish slot. People who share a public IP share its allowance. The service returns HTTP 429 with a retry time for the rolling IP limit and HTTP 413 for an oversize Pulse. It stores a keyed digest of the source IP in the quota ledger. The host caps the total admitted media at 8 GiB by default. The anonymous host has no public upload index or password-based account routes.
+
+## Deployment
+
+The sample unit expects a `pulsevault` service account and a persistent volume for media and configuration. Set `PULSEVAULT_ISSUER` to the exact HTTPS origin, configure `HOST` and `PORT` for the listener, and keep a strong `PULSEVAULT_SECRET` and stable `PULSEVAULT_KEY_ID` in the root-owned environment file. For a reverse proxy, set `PULSEVAULT_TRUSTED_PROXY` there to the immediate trusted proxy address after verifying its forwarding policy. The default uses the direct peer address.
+
+The Node 24 checkout is at `/opt/pulsevault/repo`. The dedicated volume at `/mnt/pulse-data` holds uploaded media, quota state and the root-readable `config/public.env` file. Retain the issuer, signing key and key ID across updates so existing links keep working. Back up the volume separately from the guest.
+
+To release a reviewed commit, build the root with `npm ci` and `npm run build`. The host uses the root Fastify dependency. Install [pulsevault.service](pulsevault.service) in `/etc/systemd/system`, reload systemd and restart `pulsevault`. Verify both capabilities, a direct reservation, a resumable upload and playback using a read-only link. Run `node --test hosts/pulse-home/publish.test.mjs` to check both upload formats and persistence against an isolated local host. Check quota exhaustion on an isolated instance so the test does not use the public caller's allowance.
+
+The phone’s destination picker, editable collaboration links, and larger allowances with Apple or Google sign-in are tracked in [Pulse issue #434](https://github.com/mieweb/pulse/issues/434).

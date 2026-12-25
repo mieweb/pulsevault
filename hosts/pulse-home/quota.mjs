@@ -1,0 +1,134 @@
+import { DatabaseSync } from "node:sqlite";
+
+export const PULSE_BYTES = 10 * 1024 * 1024;
+export const DAY = 24 * 60 * 60;
+
+export function httpError(status, message, retryAfter) {
+  // Fastify and the TUS storage adapter use different names for the HTTP status.
+  return Object.assign(new Error(message), {
+    statusCode: status, status_code: status, body: message + "\n", retryAfter,
+  });
+}
+
+export class PublishQuota {
+  constructor(file, { storageBytes, minFreeBytes }) {
+    this.db = new DatabaseSync(file);
+    this.storageBytes = storageBytes;
+    this.minFreeBytes = minFreeBytes;
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, issued INTEGER NOT NULL,
+        expires INTEGER NOT NULL, client TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS reservation_time ON reservations (issued);
+      CREATE INDEX IF NOT EXISTS reservation_client ON reservations (client, issued);
+      CREATE TABLE IF NOT EXISTS starts (anchor TEXT PRIMARY KEY, client TEXT NOT NULL, started INTEGER NOT NULL,
+        confirmed INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS client_starts ON starts (client, started);
+      CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, anchor TEXT NOT NULL, kind TEXT NOT NULL,
+        bytes INTEGER NOT NULL, state TEXT NOT NULL, removed INTEGER);
+      CREATE UNIQUE INDEX IF NOT EXISTS active_kind ON artifacts(anchor, kind) WHERE state != 'removed';
+    `);
+  }
+
+  transaction(work) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const value = work();
+      this.db.exec("COMMIT");
+      return value;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  issue({ id, client, now, expires }) {
+    this.transaction(() => {
+      const recent = this.db.prepare("SELECT COUNT(*) AS total FROM reservations WHERE issued > ?");
+      const mine = this.db.prepare("SELECT COUNT(*) AS total FROM reservations WHERE client = ? AND issued > ?");
+      if (mine.get(client, now - 3600).total >= 30 || recent.get(now - 3600).total >= 1500) {
+        throw httpError(429, "Too many link requests. Try again later.", 3600);
+      }
+      this.db.prepare("INSERT INTO reservations(id, issued, expires, client) VALUES(?,?,?,?)")
+        .run(id, now, expires, client);
+    });
+  }
+
+  reserved(id) {
+    return Boolean(this.db.prepare("SELECT 1 FROM reservations WHERE id = ?").get(id));
+  }
+
+  // This transaction admits the declared bytes before the local adapter creates a file.
+  // Pending starts count while other requests compete for the last slot.
+  admit({ id, anchor, kind, bytes, client, now, freeBytes }) {
+    this.transaction(() => {
+      const existing = this.db.prepare("SELECT * FROM artifacts WHERE id = ?").get(id);
+      if (existing && (existing.state !== "removed" || existing.anchor !== anchor || existing.kind !== kind)) {
+        throw httpError(409, "This artifact ID is already in use.");
+      }
+      if (id !== anchor && this.reserved(id)) throw httpError(409, "This artifact ID is reserved.");
+      const slots = this.db.prepare("SELECT kind, bytes FROM artifacts WHERE anchor = ? AND state != 'removed'").all(anchor);
+      if (slots.some(slot => slot.kind === kind)) throw httpError(409, "This Pulse already has an artifact of that kind.");
+      if (bytes + slots.reduce((sum, slot) => sum + slot.bytes, 0) > PULSE_BYTES) {
+        throw httpError(413, "A Pulse and its related files may total at most 10 MiB.");
+      }
+      const usage = this.db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes,
+        COALESCE(SUM(CASE WHEN state IN ('admitting','uploading') THEN bytes ELSE 0 END), 0) AS outstanding
+        FROM artifacts`).get();
+      if ((!existing && usage.count >= 50000) || usage.bytes + bytes > this.storageBytes ||
+          freeBytes - usage.outstanding - bytes < this.minFreeBytes) {
+        throw httpError(507, "The Vault has no capacity for another upload.");
+      }
+      if (!this.db.prepare("SELECT 1 FROM starts WHERE anchor = ?").get(anchor)) {
+        const previous = this.db.prepare("SELECT started FROM starts WHERE client = ? AND started > ? ORDER BY started")
+          .all(client, now - DAY);
+        if (previous.length >= 2) {
+          throw httpError(429, "Two Pulses have already started from this address in the last 24 hours.",
+            Math.max(1, previous[0].started + DAY - now));
+        }
+        this.db.prepare("INSERT INTO starts(anchor, client, started) VALUES(?,?,?)").run(anchor, client, now);
+      }
+      this.db.prepare(`INSERT INTO artifacts(id, anchor, kind, bytes, state) VALUES(?,?,?,?,'admitting')
+        ON CONFLICT(id) DO UPDATE SET state='admitting', bytes=excluded.bytes, removed=NULL`)
+        .run(id, anchor, kind, bytes);
+    });
+  }
+
+  confirm(id) {
+    this.transaction(() => {
+      this.db.prepare("UPDATE starts SET confirmed=1 WHERE anchor = (SELECT anchor FROM artifacts WHERE id=?)").run(id);
+      this.db.prepare("UPDATE artifacts SET state='uploading' WHERE id=? AND state='admitting'").run(id);
+    });
+  }
+
+  // Refund unsuccessful creates only. Canceling a successfully created TUS upload keeps its start.
+  release(id, now) {
+    this.transaction(() => {
+      const row = this.db.prepare("SELECT anchor FROM artifacts WHERE id=?").get(id);
+      if (!row) return;
+      this.db.prepare("UPDATE artifacts SET bytes=0, state='removed', removed=? WHERE id=?").run(now, id);
+      this.db.prepare(`DELETE FROM starts WHERE anchor=? AND confirmed=0
+        AND NOT EXISTS (SELECT 1 FROM artifacts WHERE anchor=? AND state!='removed')`).run(row.anchor, row.anchor);
+    });
+  }
+
+  ready(id) {
+    this.db.prepare("UPDATE artifacts SET state='ready' WHERE id=? AND state!='removed'").run(id);
+  }
+
+  unsettled() {
+    return this.db.prepare("SELECT id, state FROM artifacts WHERE state IN ('admitting','uploading')").all();
+  }
+
+  prune(now, keepTombstonesSeconds) {
+    this.transaction(() => {
+      this.db.prepare(`DELETE FROM starts WHERE started <= ? AND NOT EXISTS
+        (SELECT 1 FROM reservations WHERE reservations.id=starts.anchor AND expires>=?)`).run(now - DAY, now);
+      this.db.prepare("DELETE FROM reservations WHERE expires < ? AND issued <= ?").run(now, now - 3600);
+      this.db.prepare("DELETE FROM artifacts WHERE state='removed' AND removed < ?").run(now - keepTombstonesSeconds);
+    });
+  }
+
+  close() { this.db.close(); }
+}

@@ -3,7 +3,7 @@
 <!-- BEGIN GENERATED: protocol-version (from package.json pulseProtocol — edit that, then run `npm run protocol`) -->
 | | |
 |---|---|
-| Spec revision | `2.8` |
+| Spec revision | `2.9` |
 | Protocol majors accepted | 2 |
 <!-- END GENERATED: protocol-version -->
 
@@ -20,8 +20,9 @@ NOT**, and **MAY** in this document are to be interpreted as described in
 ## 1. Overview
 
 A server (the "operator") mints an `artifactId` and a capability `token`,
-then presents them to a Pulse client via a deep link or QR code (§3). The
-client uploads the artifact's bytes to the server using the [TUS v1
+then returns them to a Pulse client as an anonymous reservation (§2.1) or
+presents them via a deep link or QR code (§3). The client uploads the
+artifact's bytes to the server using the [TUS v1
 resumable upload protocol](https://tus.io/protocols/resumable-upload) (§4),
 authenticated with the token on every request (§5). The server validates,
 stores, and serves the finished artifact (§6, §7).
@@ -50,6 +51,7 @@ Its JSON body is defined by
 | `maxUploadSize` | number | Yes | Largest artifact the server accepts, in bytes. |
 | `checksum` | object | Yes | Checksum algorithms accepted in `Upload-Metadata.checksum`. |
 | `singleFileMp4` | boolean | No | Since 2.8. True when the server accepts a single published Pulse MP4 (mp4-v1) and preserves its original bytes. Clients use the related-artifact upload when false or absent. |
+| `anonymousReservations` | `true` | No | When true, the host accepts an unauthenticated POST {prefix}/reservations for a fresh upload capability (§2.1). An absent field means the host does not advertise this option. |
 | `viewLinks` | boolean | No | Whether `POST {prefix}/artifacts/<id>/view-link` mints read-only view links (§6.4). Absent before protocol 2.2, which a client treats as false. |
 <!-- END GENERATED: capabilities -->
 
@@ -67,6 +69,28 @@ client MUST treat an absent or empty list as "no checksum verification".
 A server response to this endpoint MUST NOT include any secret. Every other
 response from the server MUST include a `Protocol-Version` header carrying
 the integer from `protocolVersion`.
+
+### 2.1 Anonymous upload reservations (optional)
+
+An operator that accepts a new upload without an existing session or pairing
+link MAY implement `POST {prefix}/reservations` on its host and advertise
+`anonymousReservations: true` in discovery. The client checks for that flag
+before requesting a reservation. The request requires no body, credentials or
+QR scan.
+
+On success the host returns HTTP `201` and a JSON object with the following fields.
+
+| Field | Meaning |
+|---|---|
+| `artifactId` | A fresh, server-generated UUID for the video. |
+| `token` | The upload capability scoped to this reservation (§5.4). |
+| `server` | The full public base URL of the upload server, including its path prefix (§3). |
+| `expiresAt` | Expiry of the upload capability, in whole seconds since the Unix epoch. |
+| `upload` | Optional pairing link (§3) carrying the same server, artifact ID and token. |
+
+The client uses these credentials for the usual authenticated TUS upload (§4).
+The host controls issuance and expiry and supplies the reservation route.
+The reference plugin and core advertise the endpoint when configured.
 
 ## 3. Pairing (deep link)
 
@@ -620,6 +644,7 @@ a server it paired with earlier: a server can be upgraded in between.
 | 2.6 | Added `progress` to the status response (§6.5): how far a running conversion has got. |
 | 2.7 | Added link hints (§3.1): the capability token's `ref` claim (§5.4), which a client reads to know the place an upload is for, and the optional pairing link parameters `label`, `name`, `app` and `return`. Wrote down what a client reads from a token, when two links are for the same place, which is newer, and when a client may trust what it read (§5.6), and how a link's parameters are encoded (§3). |
 | 2.8 | Added optional `singleFileMp4` capability (§2) and `pulseFormat: mp4-v1` on a single published video anchor (§8). Related-artifact uploads continue to work. |
+| 2.9 | Added opt-in discovery of a host’s anonymous upload reservation endpoint (§2.1). |
 
 ## 8. Artifact relationships (`relatedTo`)
 

@@ -263,6 +263,7 @@ type PulseVaultPluginOptions = {
   onUploadComplete?: PulseVaultOnUploadComplete;        // runs for every kind; branch on ctx.kind; at-least-once
   onArtifactEvent?: PulseVaultOnArtifactEvent;          // low-frequency hook for metrics + audit logging
   issueViewLink?: PulseVaultIssueViewLink;              // read-only view links
+  anonymousReservations?: boolean;                      // advertise a host-provided POST /reservations
   retention?: { abandonedAfterSeconds: number; sweepIntervalSeconds?: number };
   pulseShape?: boolean;                                 // default true: creates must have the shape of a pulse
   reclaim?: { idleSeconds?: number } | false;           // default { idleSeconds: 300 }: a create takes over an idle unfinished upload
@@ -482,6 +483,10 @@ onArtifactEvent: (event) => {
 ```
 
 See `OPERATIONS.md` for a Prometheus-counter example and what to alert on.
+
+### `anonymousReservations`
+
+Set this option to `true` after your host implements `POST {prefix}/reservations` to issue a fresh upload capability without a login or QR code. The plugin then includes `anonymousReservations: true` in `GET {prefix}/capabilities`. With the option omitted or false the field is absent. See [anonymous upload reservations](PROTOCOL.md#21-anonymous-upload-reservations-optional) for the response fields.
 
 ### `issueViewLink`
 

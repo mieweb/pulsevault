@@ -1,0 +1,25 @@
+[Unit]
+Description=PulseVault anonymous publishing
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/pulse-data
+
+[Service]
+Type=simple
+User=pulsevault
+Group=pulsevault
+WorkingDirectory=/opt/pulsevault/repo/hosts/pulse-home
+EnvironmentFile=/mnt/pulse-data/config/public.env
+Environment=PULSEVAULT_DATA_DIR=/mnt/pulse-data/media
+ExecStart=/usr/bin/env node server.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/mnt/pulse-data/media
+
+[Install]
+WantedBy=multi-user.target

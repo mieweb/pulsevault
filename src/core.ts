@@ -104,6 +104,8 @@ export type PulseVaultCoreOptions = {
   onArtifactEvent?: PulseVaultOnArtifactEvent;
   /** Optional read-only view links. See the Fastify plugin's `issueViewLink` option for semantics. */
   issueViewLink?: PulseVaultIssueViewLink;
+  /** Advertise the host’s anonymous POST /reservations endpoint (PROTOCOL.md §2.1). */
+  anonymousReservations?: boolean;
   /** Optional cleanup of abandoned uploads. See the Fastify plugin's `retention` option for semantics. */
   retention?: PulseVaultRetentionOptions;
   /**
@@ -755,7 +757,13 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
       writeJson(
         res,
         200,
-        buildCapabilities({ allowedExtensions, maxUploadSize, singleFileMp4, viewLinks: !!issueViewLink }),
+        buildCapabilities({
+          allowedExtensions,
+          maxUploadSize,
+          singleFileMp4,
+          viewLinks: !!issueViewLink,
+          anonymousReservations: options.anonymousReservations === true,
+        }),
       );
     } catch (err) {
       failClosed(res, err, 'capabilities');
