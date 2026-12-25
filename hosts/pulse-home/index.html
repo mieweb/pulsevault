@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Publish a Pulse · PulseVault</title>
+  <style>
+    :root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f6f5f2; color: #232326; }
+    main { margin: 0 auto; max-width: 35rem; padding: max(2rem, 14svh) 1.5rem 3rem; }
+    header { font-weight: 700; color: #883829; }
+    h1 { font-size: clamp(2.2rem, 8vw, 3.6rem); line-height: 1.1; letter-spacing: -.045em; margin: 2rem 0 1rem; }
+    p { margin: .8rem 0; }
+    .limits { border-block: 1px solid #aaa; padding: 1rem 0; margin: 1.5rem 0; }
+    button, a { font: inherit; font-weight: 650; }
+    button { min-height: 48px; padding: .65rem 1.3rem; border: 0; border-radius: .55rem; background: #a23726; color: white; cursor: pointer; }
+    button[aria-disabled="true"] { opacity: .7; cursor: wait; }
+    a { color: #813327; }
+    :focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
+    #status { min-height: 1.5em; }
+    @media (prefers-color-scheme: dark) { body { background: #181819; color: #f5f3ef; } header, a { color: #ffa48f; } }
+  </style>
+  <script src="/publish.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>PulseVault</header>
+    <h1>Publish a Pulse</h1>
+    <p>Open Pulse on this phone and choose a draft to publish. When the upload finishes, share its playback link with anyone you want to watch it.</p>
+    <p class="limits">This public Vault accepts <strong>2 Pulses per IP address in 24 hours</strong>, up to <strong>10 MiB per Pulse</strong> including captions, beat information, and thumbnail.</p>
+    <button type="button" id="publish">Publish from Pulse</button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p><a id="open" hidden rel="noreferrer">Open in Pulse</a></p>
+    <noscript>Enable JavaScript to request an upload from this browser.</noscript>
+  </main>
+</body>
+</html>

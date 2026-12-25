@@ -30,6 +30,8 @@ jobs:
 
       - run: npm test
 
+      - run: npm run test:host
+
       # No NODE_AUTH_TOKEN — auth happens via OIDC against the trusted
       # publisher configured for @mieweb/pulsevault on npmjs.com.
       # `--access public` is unnecessary because publishConfig.access in

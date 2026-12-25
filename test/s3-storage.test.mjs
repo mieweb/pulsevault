@@ -3,7 +3,7 @@
 // needs no real cloud credentials. A single mock is shared across tests; each
 // test uses a fresh artifactId (the bucket persists between tests).
 
-import { test, before, after } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import Fastify from "fastify";
@@ -18,17 +18,11 @@ import { startMockS3 } from "./mock-s3.mjs";
 const PREFIX = "/pulsevault";
 const BUCKET = "pulse-test";
 
-let mockS3;
-let endpoint;
-
-before(async () => {
-  mockS3 = await startMockS3({ buckets: [BUCKET] });
-  endpoint = mockS3.endpoint;
-});
-
-after(async () => {
-  if (mockS3) await mockS3.close();
-});
+// Node 22.0 can start the first test before an async before() hook settles.
+// Wait here so the SDK never falls back to a real S3 endpoint.
+const mockS3 = await startMockS3({ buckets: [BUCKET] });
+const { endpoint } = mockS3;
+after(() => mockS3.close());
 
 async function startApp({ pluginOptions = {}, withSniffer = false } = {}) {
   const storage = await createS3Storage({

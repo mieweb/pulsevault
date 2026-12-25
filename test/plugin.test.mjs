@@ -817,10 +817,23 @@ test("GET /capabilities is unauthenticated and carries no uploadUnit", async () 
     assert.equal(body.minSupportedVersion, pkg.pulseProtocol.min);
     assert.equal(body.maxSupportedVersion, pkg.pulseProtocol.max);
     assert.equal("uploadUnit" in body, false, "uploadUnit was removed from /capabilities");
+    assert.equal(Object.hasOwn(body, "anonymousReservations"), false);
+    assert.equal(Object.hasOwn(body, "videoReplies"), false);
     assert.deepEqual(body.kinds.sort(), ["captions", "project", "thumbnail", "video"]);
     assert.equal(body.maxUploadSize, 10 * 1024 * 1024);
     assert.ok(Array.isArray(body.checksum.algorithms));
     assert.equal(authorizeCalls.length, 0, "capabilities must not run authorize");
+  } finally {
+    await ctx.teardown();
+  }
+});
+
+test("the host can advertise anonymous reservations in discovery", async () => {
+  const ctx = await startApp({ pluginOptions: { anonymousReservations: true } });
+  try {
+    const res = await fetch(`${ctx.baseUrl}${PREFIX}/capabilities`);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).anonymousReservations, true);
   } finally {
     await ctx.teardown();
   }

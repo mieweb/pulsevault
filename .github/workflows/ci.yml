@@ -1,5 +1,5 @@
 # CI on every PR and push to main:
-# - test:     build + the node:test suite, on each supported Node.
+# - test:     package tests on each supported Node, plus the SQLite host tests on Node 24.
 # - protocol: protocol/ is up to date with the code, and any protocol change follows the
 #             versioning rules in PROTOCOL.md §7.1 (version bump, major for breaking changes).
 # - e2e:      the fastify-auth-demo end to end against a real Postgres.
@@ -61,6 +61,8 @@ jobs:
       - run: ffmpeg -hide_banner -version | head -1
       - run: npm ci
       - run: npm test
+      - if: matrix.node == '24'
+        run: npm run test:host
 
   protocol:
     runs-on: ubuntu-latest

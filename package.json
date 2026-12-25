@@ -43,6 +43,7 @@
     "prepublishOnly": "npm run build",
     "pretest": "npm run build",
     "test": "node --test test/*.test.mjs",
+    "test:host": "npm run build && node --test hosts/pulse-home/*.test.mjs",
     "e2e": "npm run build && node scripts/e2e-tus.mjs",
     "protocol": "npm run build && node scripts/gen-protocol.mjs",
     "protocol:check": "node scripts/gen-protocol-version.mjs --check && npm run build && node scripts/gen-protocol.mjs --check",
@@ -91,6 +92,7 @@
     "fastify-plugin": "^5.1.0"
   },
   "devDependencies": {
+    "@fastify/rate-limit": "^11.2.0",
     "@fastify/swagger": "^9.9.0",
     "@types/express": "^5.0.6",
     "@types/node": "^25.9.6",
@@ -106,7 +108,7 @@
     "@tus/s3-store": "^2.0.6"
   },
   "pulseProtocol": {
-    "version": "2.8",
+    "version": "2.10",
     "min": 2,
     "max": 2
   }
