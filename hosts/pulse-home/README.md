@@ -6,6 +6,14 @@ The public origin is `https://pulse.os.mieweb.org`. A new client can publish a c
 2. Call `POST /pulsevault/reservations` for a new artifact ID and a short-lived upload credential. The response also has a same-device Pulse link. Keep the credential on the uploading device.
 3. Upload the compiled MP4 to the TUS endpoint with `kind: video` and `pulseFormat: mp4-v1`. The host serves the exact uploaded bytes, including embedded captions and chapters. Clients using the earlier format can upload the unmarked video and its related files as before. Call the video’s view-link endpoint and share the read-only playback URL. See the [protocol](../../PROTOCOL.md#21-anonymous-upload-reservations-optional).
 
+## Shared video replies
+
+The public unit enables `PULSEVAULT_VIDEO_REPLIES=true`. A host without this exact setting keeps replies off. To disable them here, set `PULSEVAULT_VIDEO_REPLIES=false` in the existing root-owned `/mnt/pulse-data/config/public.env` and restart `pulsevault`. Set it back to `true` and restart to restore the thread. The environment file overrides the unit. Check the `videoReplies` flag in discovery and both [thread routes](../../PROTOCOL.md#22-video-replies-optional). With replies off the flag is absent and both routes return 404. Playback and independent publishing continue.
+
+Anyone holding an original video link can view its thread and reserve a new video reply while enabled. This applies to existing links too. A reply has its own owner and view link and consumes the normal allowance. The quota database stores a reply's parent and child IDs, playhead, order and expiry. No bearer tokens or draft names enter the index. A finished reply appears when its owner requests a view link. Uploads authorized before disabling can finish and appear when re-enabled. Existing media links stay playable until their own expiry.
+
+The SQLite addition is an independent table and indexes created at startup. Keep the volume and secrets intact during rollout or rollback. The previous build ignores the new table. Verify posting, playback, nested replies and the switch using `node --test hosts/pulse-home/publish.test.mjs` with isolated data.
+
 ## Public allowance
 
 A source IP may start two distinct Pulses per rolling 24 hours. Each Pulse may contain up to 10 MiB in total. That limit applies to the compiled MP4 or, for the earlier format, to the sum of the video and its related files. Fetching a reservation, sending another part of the same Pulse, and resuming a transfer do not use another publish slot. People who share a public IP share its allowance. The service returns HTTP 429 with a retry time for the rolling IP limit and HTTP 413 for an oversize Pulse. It stores a keyed digest of the source IP in the quota ledger. The host caps the total admitted media at 8 GiB by default. The anonymous host has no public upload index or password-based account routes.

@@ -154,6 +154,8 @@ export type PulseVaultPluginOptions = {
   issueViewLink?: PulseVaultIssueViewLink;
   /** Advertise the host’s anonymous POST /reservations endpoint in /capabilities (protocol 2.9). */
   anonymousReservations?: boolean;
+  /** Advertise the host's opt-in video reply endpoints (§2.2). */
+  videoReplies?: boolean;
   /**
    * Optional cleanup of abandoned uploads, off unless set. Every `sweepIntervalSeconds` (default
    * an hour) it removes an upload still unfinished `abandonedAfterSeconds` after it started — a
@@ -251,6 +253,7 @@ const app: FastifyPluginAsync<PulseVaultPluginOptions> = async (fastify, opts) =
     issueViewLink: opts.issueViewLink,
     singleFileMp4: opts.singleFileMp4,
     anonymousReservations: opts.anonymousReservations,
+    videoReplies: opts.videoReplies,
     pulseShape: opts.pulseShape,
     reclaim: opts.reclaim,
     lockWhenReady: opts.lockWhenReady,

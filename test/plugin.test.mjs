@@ -818,6 +818,7 @@ test("GET /capabilities is unauthenticated and carries no uploadUnit", async () 
     assert.equal(body.maxSupportedVersion, pkg.pulseProtocol.max);
     assert.equal("uploadUnit" in body, false, "uploadUnit was removed from /capabilities");
     assert.equal(Object.hasOwn(body, "anonymousReservations"), false);
+    assert.equal(Object.hasOwn(body, "videoReplies"), false);
     assert.deepEqual(body.kinds.sort(), ["captions", "project", "thumbnail", "video"]);
     assert.equal(body.maxUploadSize, 10 * 1024 * 1024);
     assert.ok(Array.isArray(body.checksum.algorithms));

@@ -264,6 +264,7 @@ type PulseVaultPluginOptions = {
   onArtifactEvent?: PulseVaultOnArtifactEvent;          // low-frequency hook for metrics + audit logging
   issueViewLink?: PulseVaultIssueViewLink;              // read-only view links
   anonymousReservations?: boolean;                      // advertise a host-provided POST /reservations
+  videoReplies?: boolean;                              // advertise host-provided thread routes
   retention?: { abandonedAfterSeconds: number; sweepIntervalSeconds?: number };
   pulseShape?: boolean;                                 // default true: creates must have the shape of a pulse
   reclaim?: { idleSeconds?: number } | false;           // default { idleSeconds: 300 }: a create takes over an idle unfinished upload
@@ -488,9 +489,13 @@ See `OPERATIONS.md` for a Prometheus-counter example and what to alert on.
 
 Set this option to `true` after your host implements `POST {prefix}/reservations` to issue a fresh upload capability without a login or QR code. The plugin then includes `anonymousReservations: true` in `GET {prefix}/capabilities`. With the option omitted or false the field is absent. See [anonymous upload reservations](PROTOCOL.md#21-anonymous-upload-reservations-optional) for the response fields.
 
+### `videoReplies`
+
+Off by default. Enable this option only alongside `anonymousReservations` and `issueViewLink` on a host that implements both [video reply endpoints](PROTOCOL.md#22-video-replies-optional). The [public host](hosts/pulse-home/README.md#shared-video-replies) has a runtime switch. Anyone with a valid view link can read its thread and reserve a separate video. The original stays read-only.
+
 ### `issueViewLink`
 
-Optional — turns on read-only **view links** (protocol 2.2, `PROTOCOL.md` §6.4). The pairing token a client uploads with is a full capability: whoever holds it can upload to the artifact and delete it, so a watch link carrying it isn't safe to share. With this set, `POST {prefix}/artifacts/<id>/view-link` — authorized as `"share"` — calls it for a finished artifact and returns `{ token, expiresAt }`: a token that opens the artifact (and the artifacts `relatedTo` it) as `GET {prefix}/artifacts/<id>?token=…`, and does nothing else. `/capabilities` reports `viewLinks: true`.
+Optional — turns on read-only **view links** (protocol 2.2, `PROTOCOL.md` §6.4). The pairing token a client uploads with is a full capability: whoever holds it can upload to the artifact and delete it, so a watch link carrying it isn't safe to share. With this set, `POST {prefix}/artifacts/<id>/view-link` — authorized as `"share"` — calls it for a finished artifact and returns `{ token, expiresAt }`: a token that opens the artifact (and the artifacts `relatedTo` it) as `GET {prefix}/artifacts/<id>?token=…`. A host with `videoReplies` enabled also accepts it as proof of access to the original video. `/capabilities` reports `viewLinks: true`.
 
 You decide every link — how long it works, or whether this artifact gets one at all (return `null` to refuse; the client gets `403`). PulseVault sets no lifetime of its own. With capability tokens, `createViewLinkIssuer` signs view tokens that `createCapabilityAuthorize` accepts for opening artifacts only — never for uploading, deleting, or minting another link — and whose `expirySeconds` can be a number or decided per link:
 

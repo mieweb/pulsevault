@@ -28,6 +28,10 @@ export class PublishQuota {
       CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, anchor TEXT NOT NULL, kind TEXT NOT NULL,
         bytes INTEGER NOT NULL, state TEXT NOT NULL, removed INTEGER);
       CREATE UNIQUE INDEX IF NOT EXISTS active_kind ON artifacts(anchor, kind) WHERE state != 'removed';
+      CREATE TABLE IF NOT EXISTS video_replies (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, child TEXT NOT NULL UNIQUE,
+        parent TEXT NOT NULL, at_ms INTEGER NOT NULL, expires INTEGER);
+      CREATE INDEX IF NOT EXISTS thread ON video_replies(parent, sequence);
     `);
   }
 
@@ -43,7 +47,7 @@ export class PublishQuota {
     }
   }
 
-  issue({ id, client, now, expires }) {
+  issue({ id, client, now, expires, replyTo }) {
     this.transaction(() => {
       const recent = this.db.prepare("SELECT COUNT(*) AS total FROM reservations WHERE issued > ?");
       const mine = this.db.prepare("SELECT COUNT(*) AS total FROM reservations WHERE client = ? AND issued > ?");
@@ -52,7 +56,23 @@ export class PublishQuota {
       }
       this.db.prepare("INSERT INTO reservations(id, issued, expires, client) VALUES(?,?,?,?)")
         .run(id, now, expires, client);
+      if (replyTo) this.db.prepare("INSERT INTO video_replies(child, parent, at_ms) VALUES(?,?,?)")
+        .run(id, replyTo.artifactId, replyTo.atMs);
     });
+  }
+
+  // A reservation alone never publishes anything. The owner requests the first
+  // shareable link once the upload has finished. Retrying it keeps the original expiry.
+  publishReply(id, expires) {
+    this.db.prepare("UPDATE video_replies SET expires=? WHERE child=? AND expires IS NULL")
+      .run(expires, id);
+  }
+
+  replies(parent, before, now) {
+    return this.db.prepare(`SELECT r.sequence, r.child AS artifactId, r.at_ms AS atMs, r.expires
+      FROM video_replies r JOIN artifacts a ON a.id=r.child
+      WHERE r.parent=? AND r.sequence<? AND r.expires>? AND a.state='ready' AND a.kind='video'
+      ORDER BY r.sequence DESC LIMIT 51`).all(parent, before, now);
   }
 
   reserved(id) {
@@ -105,6 +125,8 @@ export class PublishQuota {
   // Refund unsuccessful creates only. Canceling a successfully created TUS upload keeps its start.
   release(id, now) {
     this.transaction(() => {
+      // Idle, unfinished TUS creates may be reclaimed under the same reservation.
+      this.db.prepare("DELETE FROM video_replies WHERE parent=? OR (child=? AND expires IS NOT NULL)").run(id, id);
       const row = this.db.prepare("SELECT anchor FROM artifacts WHERE id=?").get(id);
       if (!row) return;
       this.db.prepare("UPDATE artifacts SET bytes=0, state='removed', removed=? WHERE id=?").run(now, id);
@@ -126,6 +148,8 @@ export class PublishQuota {
       this.db.prepare(`DELETE FROM starts WHERE started <= ? AND NOT EXISTS
         (SELECT 1 FROM reservations WHERE reservations.id=starts.anchor AND expires>=?)`).run(now - DAY, now);
       this.db.prepare("DELETE FROM reservations WHERE expires < ? AND issued <= ?").run(now, now - 3600);
+      this.db.prepare(`DELETE FROM video_replies WHERE expires <= ? OR
+        (expires IS NULL AND NOT EXISTS (SELECT 1 FROM reservations WHERE id=child))`).run(now);
       this.db.prepare("DELETE FROM artifacts WHERE state='removed' AND removed < ?").run(now - keepTombstonesSeconds);
     });
   }

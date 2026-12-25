@@ -58,6 +58,8 @@ export type PulseVaultRoutesOptions = {
   onArtifactEvent?: PulseVaultOnArtifactEvent;
   issueViewLink?: PulseVaultIssueViewLink;
   anonymousReservations?: boolean;
+  /** Advertise the host's opt-in video reply endpoints (§2.2). */
+  videoReplies?: boolean;
   pulseShape?: boolean;
   singleFileMp4?: boolean;
   reclaim?: { idleSeconds?: number } | false;
@@ -322,6 +324,7 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     issueViewLink,
     singleFileMp4,
     anonymousReservations,
+    videoReplies,
     pulseShape,
     reclaim,
     lockWhenReady,
@@ -348,6 +351,7 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     issueViewLink,
     singleFileMp4,
     anonymousReservations,
+    videoReplies,
     pulseShape,
     reclaim,
     lockWhenReady,

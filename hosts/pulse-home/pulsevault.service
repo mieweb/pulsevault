@@ -9,6 +9,7 @@ Type=simple
 User=pulsevault
 Group=pulsevault
 WorkingDirectory=/opt/pulsevault/repo/hosts/pulse-home
+Environment=PULSEVAULT_VIDEO_REPLIES=true
 EnvironmentFile=/mnt/pulse-data/config/public.env
 Environment=PULSEVAULT_DATA_DIR=/mnt/pulse-data/media
 ExecStart=/usr/bin/env node server.mjs

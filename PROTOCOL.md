@@ -3,7 +3,7 @@
 <!-- BEGIN GENERATED: protocol-version (from package.json pulseProtocol — edit that, then run `npm run protocol`) -->
 | | |
 |---|---|
-| Spec revision | `2.9` |
+| Spec revision | `2.10` |
 | Protocol majors accepted | 2 |
 <!-- END GENERATED: protocol-version -->
 
@@ -52,6 +52,7 @@ Its JSON body is defined by
 | `checksum` | object | Yes | Checksum algorithms accepted in `Upload-Metadata.checksum`. |
 | `singleFileMp4` | boolean | No | Since 2.8. True when the server accepts a single published Pulse MP4 (mp4-v1) and preserves its original bytes. Clients use the related-artifact upload when false or absent. |
 | `anonymousReservations` | `true` | No | When true, the host accepts an unauthenticated POST {prefix}/reservations for a fresh upload capability (§2.1). An absent field means the host does not advertise this option. |
+| `videoReplies` | `true` | No | When true, viewers can list and reserve separate video replies at {prefix}/artifacts/{id}/replies (§2.2). Absence means disabled. |
 | `viewLinks` | boolean | No | Whether `POST {prefix}/artifacts/<id>/view-link` mints read-only view links (§6.4). Absent before protocol 2.2, which a client treats as false. |
 <!-- END GENERATED: capabilities -->
 
@@ -91,6 +92,36 @@ On success the host returns HTTP `201` and a JSON object with the following fiel
 The client uses these credentials for the usual authenticated TUS upload (§4).
 The host controls issuance and expiry and supplies the reservation route.
 The reference plugin and core advertise the endpoint when configured.
+
+### 2.2 Video replies (optional)
+
+A host that offers anonymous reservations and view links MAY enable
+`videoReplies`. With this flag, viewers of a published video may see its direct
+replies and post their own. Both calls use the original video's **view** token
+as an Authorization bearer over HTTPS. The token demonstrates access to the
+parent. It confers no permission to change the parent or upload under its ID.
+
+- `POST {prefix}/artifacts/{id}/replies` takes JSON `{"atMs": 3200}` with a
+  nonnegative integer playhead in milliseconds (at most 2147483647). It
+  returns a fresh §2.1 reservation with `replyTo` containing the parent's
+  `artifactId` and the same `atMs`. Use the new upload credential for this
+  video. Clients must confirm the association before sending any bytes.
+  Publishing separately still uses §2.1. The two operations require distinct
+  user choices. Never silently switch between them.
+- `GET {prefix}/artifacts/{id}/replies` returns a JSON object with `replies`,
+  up to 50 direct children in newest-first order. Each has `artifactId`,
+  `atMs` and a read-only `token` for that child. If the response includes
+  a positive integer `nextBefore`, request the next page with
+  `?before=<nextBefore>`. Repeat with a child's own view token to follow a
+  nested thread. Clamp untrusted timestamps to the movie's duration.
+
+The host lists a reply only after the child video is ready and its owner
+requests a playback link. Listing never grants access back up the tree.
+The host bounds child credentials by the viewer's access and the child's
+publication lifetime. Responses are private and must not be cached. Keep
+tokens out of indexes, navigation history and logs. A disabled host omits
+the flag and returns 404 on both routes. Previously issued media links
+remain valid under their existing expiry policy.
 
 ## 3. Pairing (deep link)
 
@@ -387,14 +418,14 @@ normative.
 The pairing token is a full capability: whoever holds it can upload to the
 artifact, delete it, and create artifacts related to it. A watch link that
 carries it is unsafe to share. A server that offers view links (§6.4) mints a
-separate **view token** that only opens an artifact and the artifacts
-`relatedTo` it. `@mieweb/pulsevault`'s view token has the §5.4 claims plus
+separate **view token** for reading an artifact and the artifacts
+`relatedTo` it. A host with video replies enabled also accepts that token
+as proof of access to the parent for §2.2. `@mieweb/pulsevault`'s view token has the §5.4 claims plus
 `"use": "view"`, and is signed with a key derived from the deployment's
 secret, so a verifier that predates view tokens rejects one outright instead of
 treating it as an upload capability. `createCapabilityAuthorize` accepts it
-only for `GET {prefix}/artifacts/<id>` (the `resolve` phase); minting a view
-link (`share`) needs the pairing token itself, so a view link can't extend
-itself.
+only for reading media or its status. Minting a view link for the original
+(`share`) needs the pairing token itself, so a view link cannot extend itself.
 
 ### 5.6 What a client reads from a token (protocol 2.7)
 
@@ -526,7 +557,8 @@ token (§5.1), it returns a read-only link to a **finished** artifact:
 
 The token opens the artifact, and the artifacts `relatedTo` it, as
 `GET {prefix}/artifacts/<artifactId>?token=<token>` until `expiresAt` (seconds
-since the Unix epoch) — and does nothing else, so it is safe to share (§5.5).
+since the Unix epoch). Viewers can also access its thread where enabled
+(§2.2). They cannot edit, delete or extend the original (§5.5).
 The server decides how long each link works. It returns `404` for an artifact
 that isn't finished (or when view links aren't enabled), and `403` when it
 won't link to that artifact. A client that wants a shareable link asks for one
@@ -645,6 +677,7 @@ a server it paired with earlier: a server can be upgraded in between.
 | 2.7 | Added link hints (§3.1): the capability token's `ref` claim (§5.4), which a client reads to know the place an upload is for, and the optional pairing link parameters `label`, `name`, `app` and `return`. Wrote down what a client reads from a token, when two links are for the same place, which is newer, and when a client may trust what it read (§5.6), and how a link's parameters are encoded (§3). |
 | 2.8 | Added optional `singleFileMp4` capability (§2) and `pulseFormat: mp4-v1` on a single published video anchor (§8). Related-artifact uploads continue to work. |
 | 2.9 | Added opt-in discovery of a host’s anonymous upload reservation endpoint (§2.1). |
+| 2.10 | Added optional discovery, listing and reservations for timestamped video replies (§2.2). |
 
 ## 8. Artifact relationships (`relatedTo`)
 
@@ -696,11 +729,9 @@ Every non-anchor artifact SHOULD declare `relatedTo` pointing at the anchor
 `artifactId` so a single capability token can authorize the whole session
 (§5.4).
 
-The relational graph of replies between pulses (who replied to what,
-rendering a thread) is explicitly **out of scope** for this document. That
-graph is a query/relational concern for the operator's own systems, built
-from `relatedTo` and whatever additional metadata the operator chooses to
-record — not something a Pulse-compatible server is required to implement.
+A video reply is a separate anchor with its own upload and access scope.
+Use the optional host relationship in §2.2. The `relatedTo` field remains
+reserved for media belonging to a single publication.
 
 ## 9. Compatibility notes
 

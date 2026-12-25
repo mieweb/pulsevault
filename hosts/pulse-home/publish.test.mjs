@@ -16,9 +16,9 @@ async function isolatedHost(t) {
   const host = {
     dir,
     get core() { return app.pulseVaultCore; },
-    async start() {
+    async start(replies = "false") {
       if (app) await app.close();
-      app = await buildServer(env);
+      app = await buildServer({ ...env, PULSEVAULT_VIDEO_REPLIES: replies });
       return app.listen({ port: 0, host: "127.0.0.1" });
     },
   };
@@ -156,4 +156,119 @@ test("the rolling window, refunds and stored byte budget use actual upload admis
     admit("third", DAY, 50);
     ledger.confirm("third");
   } finally { ledger.close(); }
+});
+
+test("reply access follows each original link, only finished publications appear, and the switch preserves playback", async (t) => {
+  const host = await isolatedHost(t);
+  const prefix = "/pulsevault";
+  let base = await host.start("true");
+  const api = (path, init) => fetch(base + prefix + path, init);
+  const auth = token => ({ Authorization: "Bearer " + token });
+  const video = item => "/artifacts/" + item.artifactId;
+  async function publish(item, ip = "192.0.2.5") {
+    await uploadFull(base, prefix, { artifactId: item.artifactId, kind: "video",
+      headers: { ...auth(item.token), "X-Forwarded-For": ip } });
+  }
+  async function share(item) {
+    const res = await api(video(item) + "/view-link", { method: "POST", headers: auth(item.token) });
+    assert.equal(res.status, 200);
+    return (await res.json()).token;
+  }
+  const get = (parent, token, query = "") => api(video(parent) + "/replies" + query, { headers: auth(token) });
+  const post = (parent, token, data) => api(video(parent) + "/replies", {
+    method: "POST", headers: { ...auth(token), "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const root = await (await api("/reservations", { method: "POST" })).json();
+  assert.equal((await (await api("/capabilities")).json()).videoReplies, true);
+  assert.equal((await get(root, root.token)).status, 403);
+  await publish(root);
+  const view = await share(root);
+  for (const method of ["GET", "POST"]) {
+    const res = await api(video(root) + "/replies", { method, headers: { ...auth(view), "Pulse-Client": "Pulse/1; protocol=1" } });
+    assert.equal(res.status, 426);
+    assert.equal(res.headers.get("protocol-version"), "2");
+  }
+  assert.equal((await api(video(root) + "/replies")).status, 403);
+  assert.equal((await get(root, view + "bad")).status, 403);
+  assert.equal((await get(root, root.token)).status, 403);
+  assert.equal((await post(root, root.token, { atMs: 1 })).status, 403);
+  for (const data of [null, {}, { atMs: -1 }, { atMs: "3" }, { atMs: 0.5 },
+      { atMs: 2147483648 }, { atMs: 0, artifactId: root.artifactId }]) {
+    assert.equal((await post(root, view, data)).status, 400);
+  }
+  for (const cursor of ["-1", "0", "2.5", "3&before=4", "9007199254740992"]) {
+    assert.equal((await get(root, view, "?before=" + cursor)).status, 400);
+  }
+  const reservation = await post(root, view, { atMs: 1648 });
+  assert.equal(reservation.status, 201);
+  const child = await reservation.json();
+  assert.deepEqual(child.replyTo, { artifactId: root.artifactId, atMs: 1648 });
+  assert.notEqual(child.artifactId, root.artifactId);
+  assert.equal((await get(child, view)).status, 403);
+  assert.deepEqual(await (await get(root, view)).json(), { replies: [] });
+  await publish(child);
+  assert.deepEqual(await (await get(root, view)).json(), { replies: [] });
+  await share(child);
+  await share(child);
+  const listing = await get(root, view);
+  assert.match(listing.headers.get("cache-control"), /no-store/);
+  const page = await listing.json();
+  assert.equal(page.replies.length, 1);
+  const item = page.replies[0];
+  assert.deepEqual(Object.keys(item).sort(), ["artifactId", "atMs", "token"]);
+  assert.equal(item.artifactId, child.artifactId);
+  assert.equal(item.atMs, 1648);
+  assert.notEqual(item.token, child.token);
+  assert.equal((await api(video(child) + "?token=" + item.token)).status, 200);
+  assert.equal((await api(video(child), { method: "DELETE", headers: auth(item.token) })).status, 403);
+  assert.equal((await get(root, item.token)).status, 403);
+  assert.equal((await post(root, item.token, { atMs: 1 })).status, 403);
+  const nested = await (await post(child, item.token, { atMs: 0 })).json();
+  // A third video from the original IP is still over quota, including in a nested thread.
+  assert.equal((await tusCreate(base, prefix, { artifactId: nested.artifactId, kind: "video",
+    filename: "child.mp4", size: 1024, headers: { ...auth(nested.token), "X-Forwarded-For": "192.0.2.5" } })).status, 429);
+  await publish(nested, "192.0.2.7");
+  await share(nested);
+  assert.equal((await (await get(child, item.token)).json()).replies[0].artifactId, nested.artifactId);
+  assert.equal((await (await get(root, view)).json()).replies.length, 1);
+  const pending = await (await post(child, item.token, { atMs: 333 })).json();
+  base = await host.start("false");
+  assert.equal((await (await api("/capabilities")).json()).videoReplies, undefined);
+  assert.equal((await get(root, view)).status, 404);
+  assert.equal((await post(root, view, { atMs: 1 })).status, 404);
+  assert.equal((await api(video(root) + "?token=" + view)).status, 200);
+  assert.equal((await api(video(child) + "?token=" + item.token)).status, 200);
+  await publish(pending, "192.0.2.7");
+  await share(pending);
+  assert.equal((await get(child, item.token)).status, 404);
+  base = await host.start("true");
+  assert.deepEqual((await (await get(child, item.token)).json()).replies.map(r => r.atMs), [333, 0]);
+  assert.equal((await (await get(root, await share(root))).json()).replies[0].artifactId, child.artifactId);
+  const removed = await api(video(child), { method: "DELETE", headers: auth(child.token) });
+  assert.ok(removed.ok);
+  assert.deepEqual(await (await get(root, view)).json(), { replies: [] });
+  assert.equal((await get(child, item.token)).status, 404);
+});
+
+test("thread cursors are stable across new reservations and expired entries are hidden", () => {
+  const quota = new PublishQuota(":memory:", { storageBytes: 100000, minFreeBytes: 1 });
+  try {
+    function add(n) {
+      const id = "child-" + n;
+      const client = "author-" + n;
+      quota.issue({ id, client, now: 0, expires: 60, replyTo: { artifactId: "parent", atMs: n } });
+      quota.admit({ id, anchor: id, client, kind: "video", now: 1, freeBytes: 100000, bytes: 1 });
+      quota.ready(id);
+      quota.publishReply(id, 100);
+    }
+    for (let i = 0; i < 52; i++) add(i);
+    const page = quota.replies("parent", Number.MAX_SAFE_INTEGER, 3);
+    assert.equal(page.length, 51);
+    assert.equal(page[0].atMs, 51);
+    add(52);
+    quota.prune(70, 100);
+    assert.deepEqual(quota.replies("parent", page[49].sequence, 71).map(row => row.atMs), [1, 0]);
+    assert.deepEqual(quota.replies("parent", Number.MAX_SAFE_INTEGER, 100), []);
+  } finally { quota.close(); }
 });

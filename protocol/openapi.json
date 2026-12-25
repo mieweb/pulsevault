@@ -3,7 +3,7 @@
   "info": {
     "title": "Pulse upload protocol",
     "description": "The HTTP surface of the Pulse upload protocol, as implemented by @mieweb/pulsevault. Generated from the plugin's route schemas — see PROTOCOL.md for the full contract.",
-    "version": "2.9"
+    "version": "2.10"
   },
   "components": {
     "schemas": {}
@@ -712,6 +712,13 @@
                         true
                       ],
                       "description": "When true, the host accepts an unauthenticated POST {prefix}/reservations for a fresh upload capability (§2.1). An absent field means the host does not advertise this option."
+                    },
+                    "videoReplies": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ],
+                      "description": "When true, viewers can list and reserve separate video replies at {prefix}/artifacts/{id}/replies (§2.2). Absence means disabled."
                     },
                     "viewLinks": {
                       "type": "boolean",

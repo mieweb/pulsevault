@@ -54,7 +54,7 @@ import {
 import { buildCapabilities, PROTOCOL_VERSION } from './lib/capabilities.js';
 import { outdatedClientRejection } from './lib/protocol.js';
 
-export { PROTOCOL_VERSION };
+export { PROTOCOL_VERSION, outdatedClientRejection };
 
 export type PulseVaultCoreCacheOptions = {
   cacheControl?: boolean;
@@ -106,6 +106,8 @@ export type PulseVaultCoreOptions = {
   issueViewLink?: PulseVaultIssueViewLink;
   /** Advertise the host’s anonymous POST /reservations endpoint (PROTOCOL.md §2.1). */
   anonymousReservations?: boolean;
+  /** Advertise the host's opt-in video reply endpoints (§2.2). */
+  videoReplies?: boolean;
   /** Optional cleanup of abandoned uploads. See the Fastify plugin's `retention` option for semantics. */
   retention?: PulseVaultRetentionOptions;
   /**
@@ -763,6 +765,7 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
           singleFileMp4,
           viewLinks: !!issueViewLink,
           anonymousReservations: options.anonymousReservations === true,
+          videoReplies: options.videoReplies === true && !!issueViewLink && options.anonymousReservations === true,
         }),
       );
     } catch (err) {

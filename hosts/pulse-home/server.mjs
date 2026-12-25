@@ -7,8 +7,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import Fastify from "fastify";
 import pulseVault, {
   buildUploadLink, createCapabilityAuthorize, createChecksumValidator, createLocalStorage,
-  createMp4Sniffer, createViewLinkIssuer, issueCapabilityToken, uploadIdOf,
+  createMp4Sniffer, createViewLinkIssuer, issueCapabilityToken, issueViewToken, uploadIdOf, verifyViewToken,
 } from "@mieweb/pulsevault";
+import { PROTOCOL_VERSION, outdatedClientRejection } from "@mieweb/pulsevault/core";
 import { DAY, httpError, PULSE_BYTES, PublishQuota } from "./quota.mjs";
 
 const home = path.dirname(fileURLToPath(import.meta.url));
@@ -42,6 +43,7 @@ export async function buildServer(env = process.env) {
   if (!path.isAbsolute(dataDir)) throw new Error("PULSEVAULT_DATA_DIR must be an absolute path.");
   const viewTTL = positive(env.VIEW_LINK_TTL_SECONDS, 30 * DAY);
   const ownerTTL = positive(env.PULSEVAULT_OWNER_TTL_SECONDS, 3600);
+  const videoReplies = env.PULSEVAULT_VIDEO_REPLIES === "true";
   const trustedProxy = env.PULSEVAULT_TRUSTED_PROXY;
   if (trustedProxy && !isIP(trustedProxy)) throw new Error("PULSEVAULT_TRUSTED_PROXY must be the immediate proxy's IP address.");
   const app = Fastify({ logger: false, trustProxy: trustedProxy || false, bodyLimit: 16 * 1024 });
@@ -72,6 +74,7 @@ export async function buildServer(env = process.env) {
   }
 
   app.addHook("onRequest", (request, reply, done) => {
+    reply.raw.setHeader("Protocol-Version", String(PROTOCOL_VERSION));
     reply.raw.setHeader("Cache-Control", "private, no-store");
     reply.raw.setHeader("Referrer-Policy", "no-referrer");
     reply.raw.setHeader("X-Content-Type-Options", "nosniff");
@@ -82,21 +85,66 @@ export async function buildServer(env = process.env) {
   });
   app.get("/", async (_request, reply) => reply.type("text/html").send(await readFile(path.join(home, "index.html"))));
   app.get("/publish.js", async (_request, reply) => reply.type("application/javascript").send(await readFile(path.join(home, "publish.js"))));
-  app.post("/pulsevault/reservations", async (request, reply) => {
+  async function checkClient(request, reply) {
+    const rejection = outdatedClientRejection(request.raw);
+    if (rejection) return reply.code(426).send(rejection);
+  }
+
+  function reserve(request, reply, replyTo) {
     const artifactId = randomUUID();
     const token = issueCapabilityToken(artifactId, secret, {
       keyId, issuer, expirySeconds: ownerTTL, context: { anonymous: true },
     });
     const { exp: expiresAt } = JSON.parse(Buffer.from(token.split(".", 1)[0], "base64url").toString("utf8"));
     try {
-      quota.issue({ id: artifactId, client: clientKey(request), now: now(), expires: expiresAt });
+      quota.issue({ id: artifactId, client: clientKey(request), now: now(), expires: expiresAt, replyTo });
     } catch (error) {
       if (error.retryAfter) reply.header("Retry-After", error.retryAfter);
       throw error;
     }
     const upload = buildUploadLink({ form: "https", server: baseUrl, artifactId, token });
-    return reply.code(201).send({ server: baseUrl, artifactId, token, expiresAt, upload });
-  });
+    return reply.code(201).send({ server: baseUrl, artifactId, token, expiresAt, upload, replyTo });
+  }
+  app.post("/pulsevault/reservations", { onRequest: checkClient }, async (request, reply) => reserve(request, reply));
+
+  if (videoReplies) {
+    const thread = "/pulsevault/artifacts/:id/replies";
+    async function viewer(request) {
+      const { id } = request.params;
+      const bearer = /^Bearer ([\w.-]{1,4096})$/i.exec(request.headers.authorization ?? "");
+      const view = bearer && verifyViewToken(bearer[1], lookupSecret, { issuer, clockToleranceSeconds: 0 });
+      if (!view || view.artifactId !== id || view.exp <= now()) throw httpError(403, "A valid video link is required.");
+      if (await local.getKind(id) !== "video" || !(await local.resolve(id))) throw httpError(404, "Video unavailable.");
+      return view;
+    }
+    app.post(thread, { onRequest: checkClient }, async (request, reply) => {
+      const { artifactId } = await viewer(request);
+      const atMs = request.body?.atMs;
+      if (!Number.isSafeInteger(atMs) || atMs < 0 || atMs > 2147483647 || Object.keys(request.body).length !== 1) {
+        throw httpError(400, "Supply the original playhead in milliseconds.");
+      }
+      return reserve(request, reply, { artifactId, atMs });
+    });
+    app.get(thread, { onRequest: checkClient }, async (request) => {
+      const view = await viewer(request);
+      const cursor = request.query.before;
+      const before = cursor === undefined ? Number.MAX_SAFE_INTEGER : Number(cursor);
+      if (cursor !== undefined && (typeof cursor !== "string" || !/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(before))) {
+        throw httpError(400, "Invalid reply cursor.");
+      }
+      const rows = quota.replies(view.artifactId, before, now());
+      const replies = [];
+      for (const { artifactId, atMs, expires } of rows.slice(0, 50)) {
+        // The issuer stamps the current whole second. Leave one second for a clock tick.
+        const expirySeconds = Math.min(expires, view.exp) - now() - 1;
+        if (expirySeconds > 0) {
+          const token = issueViewToken(artifactId, secret, { keyId, issuer, expirySeconds });
+          replies.push({ artifactId, atMs, token });
+        }
+      }
+      return { replies, ...(rows.length > 50 && { nextBefore: rows[49].sequence }) };
+    });
+  }
 
   // Rows in flight cover both bytes already received and their remaining reservation.
   // After a process stop, reconcile pending admissions against the local TUS datastore.
@@ -167,11 +215,13 @@ export async function buildServer(env = process.env) {
   };
 
   const authz = createCapabilityAuthorize(lookupSecret, { issuer });
+  const issueLink = createViewLinkIssuer({ keyId, secret, issuer, expirySeconds: viewTTL });
   const validateVideo = createChecksumValidator(createMp4Sniffer(local));
   await app.register(pulseVault, {
     prefix: "/pulsevault",
     storage,
     anonymousReservations: true,
+    videoReplies,
     singleFileMp4: true,
     maxUploadSize: PULSE_BYTES,
     allowedExtensions: { video: [".mp4"], project: [".pulse"], captions: [".vtt"], thumbnail: [".jpg", ".jpeg", ".png"] },
@@ -193,7 +243,13 @@ export async function buildServer(env = process.env) {
     validatePayload: async (request, ctx) => {
       if (ctx.kind === "video") await validateVideo(request, ctx);
     },
-    issueViewLink: createViewLinkIssuer({ keyId, secret, issuer, expirySeconds: viewTTL }),
+    async issueViewLink(request, ctx) {
+      const link = await issueLink(request, ctx);
+      // Already accepted replies can finish during a disabled interval. Keep their
+      // association for re-enabling, with both public thread routes still closed.
+      if (link && ctx.kind === "video") quota.publishReply(ctx.artifactId, link.expiresAt);
+      return link;
+    },
   });
 
   // Existing signed WebVTT links from the former dashboard also resolve to the same stored bytes.

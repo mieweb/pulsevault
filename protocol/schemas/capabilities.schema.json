@@ -66,6 +66,11 @@
       "enum": [true],
       "description": "When true, the host accepts an unauthenticated POST {prefix}/reservations for a fresh upload capability (§2.1). An absent field means the host does not advertise this option."
     },
+    "videoReplies": {
+      "type": "boolean",
+      "enum": [true],
+      "description": "When true, viewers can list and reserve separate video replies at {prefix}/artifacts/{id}/replies (§2.2). Absence means disabled."
+    },
     "viewLinks": {
       "type": "boolean",
       "description": "Whether `POST {prefix}/artifacts/<id>/view-link` mints read-only view links (§6.4). Absent before protocol 2.2, which a client treats as false."

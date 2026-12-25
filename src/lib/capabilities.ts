@@ -24,6 +24,7 @@ export type PulseVaultCapabilities = {
   singleFileMp4: boolean;
   /** Present when the host issues anonymous upload reservations at POST /reservations. */
   anonymousReservations?: true;
+  videoReplies?: true;
 };
 
 /**
@@ -38,6 +39,7 @@ export function buildCapabilities(input: {
   viewLinks: boolean;
   singleFileMp4: boolean;
   anonymousReservations: boolean;
+  videoReplies: boolean;
 }): PulseVaultCapabilities {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -51,5 +53,6 @@ export function buildCapabilities(input: {
     viewLinks: input.viewLinks,
     singleFileMp4: input.singleFileMp4,
     ...(input.anonymousReservations && { anonymousReservations: true }),
+    ...(input.videoReplies && { videoReplies: true }),
   };
 }

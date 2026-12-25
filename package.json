@@ -42,7 +42,7 @@
     "build": "node scripts/gen-protocol-version.mjs && tsc",
     "prepublishOnly": "npm run build",
     "pretest": "npm run build",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test test/*.test.mjs hosts/pulse-home/*.test.mjs",
     "e2e": "npm run build && node scripts/e2e-tus.mjs",
     "protocol": "npm run build && node scripts/gen-protocol.mjs",
     "protocol:check": "node scripts/gen-protocol-version.mjs --check && npm run build && node scripts/gen-protocol.mjs --check",
@@ -106,7 +106,7 @@
     "@tus/s3-store": "^2.0.6"
   },
   "pulseProtocol": {
-    "version": "2.9",
+    "version": "2.10",
     "min": 2,
     "max": 2
   }
