@@ -158,6 +158,50 @@ test("the rolling window, refunds and stored byte budget use actual upload admis
   } finally { ledger.close(); }
 });
 
+test("an active family keeps its start after a day without using a new IP slot", (t) => {
+  const quota = new PublishQuota(":memory:", { storageBytes: 1000, minFreeBytes: 1 });
+  t.after(() => quota.close());
+  function add(id, now, anchor = id) {
+    quota.admit({ id, anchor, kind: id === anchor ? "video" : "captions", bytes: 10,
+      client: "fixture", now, freeBytes: 1000 });
+    quota.confirm(id);
+    quota.ready(id);
+  }
+  add("old", 0);
+  quota.prune(DAY, DAY);
+  add("first", DAY);
+  add("second", DAY);
+  add("captions", DAY, "old");
+  assert.throws(() => add("third", DAY), e => e.statusCode === 429);
+  quota.release("old", DAY);
+  quota.prune(DAY, DAY);
+  add("old", DAY);
+  quota.release("old", DAY);
+  quota.release("captions", DAY);
+  quota.prune(DAY, DAY);
+  assert.throws(() => add("old", DAY), e => e.statusCode === 429);
+});
+
+test("a reply can be published through the last second of owner clock tolerance", (t) => {
+  const quota = new PublishQuota(":memory:", { storageBytes: 1000, minFreeBytes: 1 });
+  t.after(() => quota.close());
+  for (const id of ["reply", "pending"]) {
+    quota.issue({ id, client: "fixture", now: 0, expires: 3600, replyTo: { artifactId: "parent", atMs: 80 } });
+  }
+  quota.admit({ id: "reply", anchor: "reply", kind: "video", bytes: 10,
+    client: "fixture", now: 1, freeBytes: 1000 });
+  quota.confirm("reply");
+  quota.ready("reply");
+  quota.prune(3630, DAY);
+  assert.equal(quota.reserved("reply"), true);
+  quota.publishReply("reply", DAY);
+  quota.prune(3631, DAY);
+  assert.equal(quota.reserved("reply"), false);
+  assert.equal(quota.reserved("pending"), false);
+  assert.deepEqual(quota.replies("parent", 100, 3631).map(row => row.artifactId), ["reply"]);
+  assert.equal(quota.db.prepare("SELECT COUNT(*) AS n FROM video_replies").get().n, 1);
+});
+
 test("reply access follows each original link, only finished publications appear, and the switch preserves playback", async (t) => {
   const host = await isolatedHost(t);
   const prefix = "/pulsevault";

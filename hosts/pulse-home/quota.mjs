@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 
 export const PULSE_BYTES = 10 * 1024 * 1024;
 export const DAY = 24 * 60 * 60;
+export const OWNER_CLOCK_TOLERANCE_SECONDS = 30;
 
 export function httpError(status, message, retryAfter) {
   // Fastify and the TUS storage adapter use different names for the HTTP status.
@@ -145,9 +146,12 @@ export class PublishQuota {
 
   prune(now, keepTombstonesSeconds) {
     this.transaction(() => {
-      this.db.prepare(`DELETE FROM starts WHERE started <= ? AND NOT EXISTS
-        (SELECT 1 FROM reservations WHERE reservations.id=starts.anchor AND expires>=?)`).run(now - DAY, now);
-      this.db.prepare("DELETE FROM reservations WHERE expires < ? AND issued <= ?").run(now, now - 3600);
+      const cutoff = now - OWNER_CLOCK_TOLERANCE_SECONDS;
+      // Older starts no longer count against an IP, but still identify related uploads.
+      this.db.prepare(`DELETE FROM starts WHERE started <= ?
+        AND NOT EXISTS (SELECT 1 FROM artifacts WHERE anchor=starts.anchor AND state!='removed')
+        AND NOT EXISTS (SELECT 1 FROM reservations WHERE id=starts.anchor AND expires>=?)`).run(now - DAY, cutoff);
+      this.db.prepare("DELETE FROM reservations WHERE expires < ? AND issued <= ?").run(cutoff, now - 3600);
       this.db.prepare(`DELETE FROM video_replies WHERE expires <= ? OR
         (expires IS NULL AND NOT EXISTS (SELECT 1 FROM reservations WHERE id=child))`).run(now);
       this.db.prepare("DELETE FROM artifacts WHERE state='removed' AND removed < ?").run(now - keepTombstonesSeconds);

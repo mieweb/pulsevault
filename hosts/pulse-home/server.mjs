@@ -11,7 +11,7 @@ import pulseVault, {
   createMp4Sniffer, createViewLinkIssuer, issueCapabilityToken, issueViewToken, uploadIdOf, verifyViewToken,
 } from "@mieweb/pulsevault";
 import { PROTOCOL_VERSION, outdatedClientRejection } from "@mieweb/pulsevault/core";
-import { DAY, httpError, PULSE_BYTES, PublishQuota } from "./quota.mjs";
+import { DAY, httpError, OWNER_CLOCK_TOLERANCE_SECONDS, PULSE_BYTES, PublishQuota } from "./quota.mjs";
 
 const home = path.dirname(fileURLToPath(import.meta.url));
 const now = () => Math.floor(Date.now() / 1000);
@@ -218,7 +218,7 @@ export async function buildServer(env = process.env) {
     }
   };
 
-  const authz = createCapabilityAuthorize(lookupSecret, { issuer });
+  const authz = createCapabilityAuthorize(lookupSecret, { issuer, clockToleranceSeconds: OWNER_CLOCK_TOLERANCE_SECONDS });
   const issueLink = createViewLinkIssuer({ keyId, secret, issuer, expirySeconds: viewTTL });
   const validateVideo = createChecksumValidator(createMp4Sniffer(local));
   await app.register(pulseVault, {
