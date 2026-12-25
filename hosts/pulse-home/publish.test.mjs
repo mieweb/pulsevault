@@ -6,11 +6,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createLocalStorage, issueCapabilityToken } from "@mieweb/pulsevault";
-import { makeMp4, tusCreate, uploadFull } from "../../test/helpers.mjs";
+import { makeMp4, tusCreate, tusPatch, uploadFull } from "../../test/helpers.mjs";
 import { buildServer } from "./server.mjs";
 import { DAY, PULSE_BYTES, PublishQuota } from "./quota.mjs";
 
-async function isolatedHost(t, settings = {}) {
+async function isolatedHost(t, settings = {}, availableBytes) {
   const dir = await mkdtemp(path.join(tmpdir(), "pulse-home-test-"));
   const env = { PULSEVAULT_ISSUER: "https://vault.example.org", PULSEVAULT_SECRET: "fixture-only",
     PULSEVAULT_DATA_DIR: dir, PULSEVAULT_TRUSTED_PROXY: "127.0.0.1", ...settings };
@@ -30,7 +30,7 @@ async function isolatedHost(t, settings = {}) {
     get core() { return app.pulseVaultCore; },
     async start(replies = "false") {
       if (app) await app.close();
-      app = await buildServer({ ...env, PULSEVAULT_VIDEO_REPLIES: replies });
+      app = await buildServer({ ...env, PULSEVAULT_VIDEO_REPLIES: replies }, availableBytes);
       return app.listen({ port: 0, host: "127.0.0.1" });
     },
   };
@@ -257,6 +257,50 @@ test("the rolling window, refunds and stored byte budget use actual upload admis
     admit("third", DAY, 50);
     ledger.confirm("third");
   } finally { ledger.close(); }
+});
+
+test("free space reserves only the unwritten remainder while storage charges the full length", (t) => {
+  const quota = new PublishQuota(":memory:", { storageBytes: 100, minFreeBytes: 100 });
+  t.after(() => quota.close());
+  const admit = (id, bytes, freeBytes) => quota.admit({
+    id, anchor: id, kind: "video", bytes, freeBytes, now: 0, client: "fixture",
+  });
+  const noSpace = error => error.statusCode === 507;
+  admit("a", 80, 200);
+  quota.confirm("a");
+  quota.progress("a", 60);
+  assert.throws(() => admit("b", 20, 139), noSpace);
+  assert.throws(() => admit("b", 21, 1000), noSpace);
+  admit("b", 20, 140);
+  quota.release("b", 0);
+  quota.release("a", 0);
+  admit("a", 80, 200);
+  assert.throws(() => admit("b", 20, 140), noSpace);
+});
+
+test("PATCH progress counts toward free space immediately and after restart", async (t) => {
+  let free = 2148;
+  const host = await isolatedHost(t, { PULSEVAULT_MIN_FREE_BYTES: 100 }, () => free);
+  const id = randomUUID();
+  const headers = host.owner(id);
+  let url = await host.start();
+  const sidecar = (size, kind, filename) => tusCreate(url, "/pulsevault", {
+    artifactId: randomUUID(), relatedTo: id, kind, size, filename, headers,
+  });
+  const create = await tusCreate(url, "/pulsevault", { artifactId: id, kind: "video",
+    size: 1024, filename: "clip.mp4", headers });
+  assert.equal(create.status, 201);
+  const location = new URL(create.headers.get("location"), url).pathname;
+  assert.equal((await tusPatch(url + location, 0, makeMp4(512), headers)).status, 204);
+  free -= 512;
+  assert.equal((await sidecar(1025, "captions", "clip.vtt")).status, 507);
+  assert.equal((await sidecar(512, "captions", "clip.vtt")).status, 201);
+  url = await host.start();
+  assert.equal((await sidecar(513, "thumbnail", "clip.jpg")).status, 507);
+  assert.equal((await sidecar(512, "thumbnail", "clip.jpg")).status, 201);
+  assert.equal((await tusPatch(url + location, 512, makeMp4(512), headers)).status, 204);
+  free -= 512;
+  assert.equal((await sidecar(1, "project", "clip.pulse")).status, 507);
 });
 
 test("an active family keeps its start after a day without using a new IP slot", (t) => {

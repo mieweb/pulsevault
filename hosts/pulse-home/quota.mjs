@@ -32,6 +32,8 @@ export class PublishQuota {
       -- the budget. New creates enforce uniqueness inside admit's write lock.
       CREATE INDEX IF NOT EXISTS active_family ON artifacts(anchor, kind) WHERE state != 'removed';
       DROP INDEX IF EXISTS active_kind;
+      -- Only the unwritten portion needs free space. Rebuild offsets from TUS at startup.
+      CREATE TEMP TABLE upload_offsets (id TEXT PRIMARY KEY, received INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS video_replies (
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, child TEXT NOT NULL UNIQUE,
         parent TEXT NOT NULL, at_ms INTEGER NOT NULL, expires INTEGER);
@@ -98,8 +100,8 @@ export class PublishQuota {
         throw httpError(413, "A Pulse and its related files may total at most 10 MiB.");
       }
       const usage = this.db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes,
-        COALESCE(SUM(CASE WHEN state IN ('admitting','uploading') THEN bytes ELSE 0 END), 0) AS outstanding
-        FROM artifacts`).get();
+        COALESCE(SUM(CASE WHEN state IN ('admitting','uploading') THEN bytes - COALESCE(received, 0) ELSE 0 END), 0) AS outstanding
+        FROM artifacts LEFT JOIN upload_offsets USING(id)`).get();
       if ((!existing && usage.count >= 50000) || usage.bytes + bytes > this.storageBytes ||
           freeBytes - usage.outstanding - bytes < this.minFreeBytes) {
         throw httpError(507, "The Vault has no capacity for another upload.");
@@ -126,12 +128,18 @@ export class PublishQuota {
     });
   }
 
+  progress(id, offset) {
+    this.db.prepare(`INSERT OR REPLACE INTO upload_offsets(id, received)
+      SELECT id, MIN(bytes, ?) FROM artifacts WHERE id=? AND state='uploading'`).run(offset, id);
+  }
+
   // Refund unsuccessful creates only. Canceling a successfully created TUS upload keeps its start.
   release(id, now) {
     this.transaction(() => this.#release(id, now));
   }
 
   #release(id, now) {
+    this.db.prepare("DELETE FROM upload_offsets WHERE id=?").run(id);
     // Idle, unfinished TUS creates may be reclaimed under the same reservation.
     this.db.prepare("DELETE FROM video_replies WHERE parent=? OR (child=? AND expires IS NOT NULL)").run(id, id);
     const row = this.db.prepare("SELECT anchor FROM artifacts WHERE id=?").get(id);
@@ -143,6 +151,7 @@ export class PublishQuota {
 
   ready(id) {
     this.db.prepare("UPDATE artifacts SET state='ready' WHERE id=? AND state!='removed'").run(id);
+    this.db.prepare("DELETE FROM upload_offsets WHERE id=?").run(id);
   }
 
   // Reconcile both directions in one transaction before listening. Old families
@@ -158,10 +167,11 @@ export class PublishQuota {
       const restore = this.db.prepare(`INSERT INTO artifacts(id, anchor, kind, bytes, state) VALUES(?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes, state=excluded.state, removed=NULL
         WHERE anchor=excluded.anchor AND kind=excluded.kind`);
-      for (const [id, { anchor, kind, bytes, ready }] of inventory) {
+      for (const [id, { anchor, kind, bytes, ready, received }] of inventory) {
         start.run(anchor);
         const result = restore.run(id, anchor, kind, bytes, ready ? "ready" : "uploading");
         if (!result.changes) throw new Error("Stored artifact conflicts with its original quota binding.");
+        if (!ready) this.progress(id, received);
       }
     });
   }

@@ -22,7 +22,7 @@ A source IP may start two distinct Pulses per rolling 24 hours. Each Pulse may c
 
 ## Deployment
 
-Before accepting requests, the single host scans the local artifact metadata and reconciles the quota ledger. It counts stored bytes for finished files and reserves the full upload length for resumable transfers. Files from older installations count toward their original Pulse and the storage limit, including multiple files of one kind. A new upload still needs an unused kind. An existing Pulse never consumes another IP slot while any of its files remain. Missing media frees its quota and disappears from reply listings on restart.
+Before accepting requests, the single host scans the local artifact metadata and reconciles the quota ledger. It counts stored bytes for finished files and reserves the full upload length for resumable transfers. The free-space check reserves only the bytes still to arrive. It uses the local TUS offset after each write and rebuilds these offsets on restart. Files from older installations count toward their original Pulse and the storage limit, including multiple files of one kind. A new upload still needs an unused kind. An existing Pulse never consumes another IP slot while any of its files remain. Missing media frees its quota and disappears from reply listings on restart.
 
 Back up media and SQLite state together before upgrading. Startup replaces the unique index on active file kinds so older duplicates can be counted. If those duplicates exist, a build requiring the old unique index cannot open the upgraded ledger. Restore the matching pre-upgrade snapshot for that rollback. To turn replies off, use the switch above and leave the data in place.
 

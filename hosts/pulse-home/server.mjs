@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomUUID } from "node:crypto";
-import { mkdir, readFile, stat, statfs } from "node:fs/promises";
+import { statfsSync } from "node:fs";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -37,6 +38,7 @@ async function storageInventory(local) {
   const inventory = new Map();
   for await (const { artifactId: id, relatedTo, kind, ready } of local.listArtifacts()) {
     let bytes;
+    let received;
     if (ready) {
       // Finished files can predate the ledger and have no TUS record. Missing
       // bytes or sidecars mean a previous removal may have stopped midway.
@@ -50,6 +52,7 @@ async function storageInventory(local) {
         const upload = await local.datastore.getUpload(uploadIdOf(meta));
         // Reserve the entire transfer, including any legacy deferred length.
         bytes = Math.max(upload.offset, upload.size ?? PULSE_BYTES);
+        received = upload.offset;
       } catch (error) {
         if (![404, 410].includes(error.status_code ?? error.statusCode)) throw error;
         // Missing TUS metadata alone is not proof that the upload is empty.
@@ -66,14 +69,20 @@ async function storageInventory(local) {
           await local.remove(id);
           continue;
         }
+        received = bytes;
       }
     }
-    inventory.set(id, { anchor: relatedTo ?? id, kind, bytes, ready });
+    inventory.set(id, { anchor: relatedTo ?? id, kind, bytes, ready, received });
   }
   return inventory;
 }
 
-export async function buildServer(env = process.env) {
+function diskFreeBytes(dir) {
+  const fs = statfsSync(dir);
+  return fs.bavail * fs.bsize;
+}
+
+export async function buildServer(env = process.env, availableBytes = diskFreeBytes) {
   const issuer = new URL(env.PULSEVAULT_ISSUER).origin;
   if (env.PULSEVAULT_ISSUER !== issuer) throw new Error("PULSEVAULT_ISSUER must be the complete public origin with no path.");
   const secret = env.PULSEVAULT_SECRET;
@@ -208,13 +217,14 @@ export async function buildServer(env = process.env) {
     async reserveUpload(params) {
       const req = requestState.getStore();
       const bytes = declaredBytes(req.headers);
-      const fs = await statfs(dataDir);
       const anchor = params.relatedTo || params.artifactId;
       // Existing files, including files from an older host, retain their original binding.
       if (await local.describeArtifact(params.artifactId)) throw httpError(409, "This artifact already exists.");
       try {
+        // Sample immediately before admission. No completed write can advance
+        // its offset between the disk snapshot and the synchronous quota check.
         quota.admit({ id: params.artifactId, anchor, kind: params.kind, bytes,
-          client: req.client, now: now(), freeBytes: fs.bavail * fs.bsize });
+          client: req.client, now: now(), freeBytes: availableBytes(dataDir) });
       } catch (error) {
         if (error.retryAfter) req.response.setHeader("Retry-After", error.retryAfter);
         throw error;
@@ -251,6 +261,22 @@ export async function buildServer(env = process.env) {
     }
   };
 
+  const write = local.datastore.write.bind(local.datastore);
+  local.datastore.write = async (stream, uploadId, offset) => {
+    const id = requestState.getStore().artifactId;
+    let received;
+    try {
+      received = await write(stream, uploadId, offset);
+    } catch (error) {
+      // A cancelled chunk can still leave resumable bytes on disk.
+      const upload = await local.datastore.getUpload(uploadId).catch(() => null);
+      if (upload) quota.progress(id, upload.offset);
+      throw error;
+    }
+    quota.progress(id, received);
+    return received;
+  };
+
   const authz = createCapabilityAuthorize(lookupSecret, { issuer, clockToleranceSeconds: OWNER_CLOCK_TOLERANCE_SECONDS });
   const issueLink = createViewLinkIssuer({ keyId, secret, issuer, expirySeconds: viewTTL });
   const validateVideo = createChecksumValidator(createMp4Sniffer(local));
@@ -266,6 +292,7 @@ export async function buildServer(env = process.env) {
     retention: { abandonedAfterSeconds: DAY },
     authorize: async (request, ctx) => {
       const verified = await authz(request, ctx);
+      if (ctx.phase === "patch") requestState.getStore().artifactId = ctx.artifactId;
       if (ctx.phase === "create") {
         // The previous host issued account-scoped links under the same key and issuer.
         // Those links still work for their original artifact family until they expire.
