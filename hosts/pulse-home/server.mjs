@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Fastify from "fastify";
+import fastifyRateLimit from "@fastify/rate-limit";
 import pulseVault, {
   buildUploadLink, createCapabilityAuthorize, createChecksumValidator, createLocalStorage,
   createMp4Sniffer, createViewLinkIssuer, issueCapabilityToken, issueViewToken, uploadIdOf, verifyViewToken,
@@ -83,8 +84,11 @@ export async function buildServer(env = process.env) {
     reply.raw.setHeader("Content-Security-Policy", request.routeOptions.url === "/" ? pagePolicy : mediaPolicy);
     requestState.run({ client: clientKey(request), headers: request.headers, response: reply.raw }, done);
   });
-  app.get("/", async (_request, reply) => reply.type("text/html").send(await readFile(path.join(home, "index.html"))));
-  app.get("/publish.js", async (_request, reply) => reply.type("application/javascript").send(await readFile(path.join(home, "publish.js"))));
+  // Separate buckets per host route. Neither video range reads nor TUS chunks
+  // consume the budget for opening a thread or preparing an upload.
+  await app.register(fastifyRateLimit, { global: false, timeWindow: "1 minute", keyGenerator: clientKey });
+  app.get("/", { config: { rateLimit: { max: 60 } } }, async (_request, reply) => reply.type("text/html").send(await readFile(path.join(home, "index.html"))));
+  app.get("/publish.js", { config: { rateLimit: { max: 60 } } }, async (_request, reply) => reply.type("application/javascript").send(await readFile(path.join(home, "publish.js"))));
   async function checkClient(request, reply) {
     const rejection = outdatedClientRejection(request.raw);
     if (rejection) return reply.code(426).send(rejection);
@@ -105,7 +109,7 @@ export async function buildServer(env = process.env) {
     const upload = buildUploadLink({ form: "https", server: baseUrl, artifactId, token });
     return reply.code(201).send({ server: baseUrl, artifactId, token, expiresAt, upload, replyTo });
   }
-  app.post("/pulsevault/reservations", { onRequest: checkClient }, async (request, reply) => reserve(request, reply));
+  app.post("/pulsevault/reservations", { onRequest: checkClient, config: { rateLimit: { max: 30 } } }, async (request, reply) => reserve(request, reply));
 
   if (videoReplies) {
     const thread = "/pulsevault/artifacts/:id/replies";
@@ -117,7 +121,7 @@ export async function buildServer(env = process.env) {
       if (await local.getKind(id) !== "video" || !(await local.resolve(id))) throw httpError(404, "Video unavailable.");
       return view;
     }
-    app.post(thread, { onRequest: checkClient }, async (request, reply) => {
+    app.post(thread, { onRequest: checkClient, config: { rateLimit: { max: 30 } } }, async (request, reply) => {
       const { artifactId } = await viewer(request);
       const atMs = request.body?.atMs;
       if (!Number.isSafeInteger(atMs) || atMs < 0 || atMs > 2147483647 || Object.keys(request.body).length !== 1) {
@@ -125,7 +129,7 @@ export async function buildServer(env = process.env) {
       }
       return reserve(request, reply, { artifactId, atMs });
     });
-    app.get(thread, { onRequest: checkClient }, async (request) => {
+    app.get(thread, { onRequest: checkClient, config: { rateLimit: { max: 60 } } }, async (request) => {
       const view = await viewer(request);
       const cursor = request.query.before;
       const before = cursor === undefined ? Number.MAX_SAFE_INTEGER : Number(cursor);

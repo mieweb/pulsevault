@@ -272,3 +272,28 @@ test("thread cursors are stable across new reservations and expired entries are 
     assert.deepEqual(quota.replies("parent", Number.MAX_SAFE_INTEGER, 100), []);
   } finally { quota.close(); }
 });
+
+test("thread and page limits apply before authorization, per route and client, independently of playback", async (t) => {
+  const host = await isolatedHost(t);
+  const base = await host.start("true");
+  const video = "/pulsevault/artifacts/" + randomUUID();
+  const request = (path, method = "GET", ip = "192.0.2.9") =>
+    fetch(base + path, { method, headers: { "X-Forwarded-For": ip } });
+  for (const [path, method, max, status] of [
+    ["/", "GET", 60, 200], ["/publish.js", "GET", 60, 200],
+    [video + "/replies", "GET", 60, 403], [video + "/replies", "POST", 30, 403],
+  ]) {
+    for (let i = 0; i < max; i++) {
+      const response = await request(path, method);
+      assert.equal(response.status, status);
+      await response.arrayBuffer();
+    }
+    const denied = await request(path, method);
+    assert.equal(denied.status, 429);
+    assert.ok(Number(denied.headers.get("retry-after")) > 0);
+    assert.equal((await request(path, method, "192.0.2.10")).status, status);
+  }
+  assert.equal((await request("/pulsevault/artifacts/" + randomUUID() + "/replies")).status, 429);
+  assert.notEqual((await request(video)).status, 429);
+  assert.equal((await request("/pulsevault/reservations", "POST")).status, 201);
+});
