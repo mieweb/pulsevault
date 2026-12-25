@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomUUID } from "node:crypto";
-import { mkdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, readFile, stat, statfs } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -31,6 +31,46 @@ function declaredBytes(headers) {
   if (!Number.isSafeInteger(size) || size > PULSE_BYTES) throw httpError(413, "The maximum size of one Pulse is 10 MiB.");
   if (size === 0) throw httpError(400, "An artifact must contain data.");
   return size;
+}
+
+async function storageInventory(local) {
+  const inventory = new Map();
+  for await (const { artifactId: id, relatedTo, kind, ready } of local.listArtifacts()) {
+    let bytes;
+    if (ready) {
+      // Finished files can predate the ledger and have no TUS record. Missing
+      // bytes or sidecars mean a previous removal may have stopped midway.
+      const file = await local.resolve(id);
+      if (!file) continue;
+      bytes = (await stat(path.join(file.root, file.filename))).size;
+    } else {
+      const meta = await local.describeArtifact(id);
+      if (!meta) continue;
+      try {
+        const upload = await local.datastore.getUpload(uploadIdOf(meta));
+        // Reserve the entire transfer, including any legacy deferred length.
+        bytes = Math.max(upload.offset, upload.size ?? PULSE_BYTES);
+      } catch (error) {
+        if (![404, 410].includes(error.status_code ?? error.statusCode)) throw error;
+        // Missing TUS metadata alone is not proof that the upload is empty.
+        // Preserve partial data for normal reclaim/retention and count its bytes.
+        const file = await local.getLocalPath(id);
+        if (!file) continue;
+        try {
+          bytes = (await stat(file)).size;
+        } catch (readError) {
+          if (readError.code !== "ENOENT") throw readError;
+          bytes = 0;
+        }
+        if (!bytes) {
+          await local.remove(id);
+          continue;
+        }
+      }
+    }
+    inventory.set(id, { anchor: relatedTo ?? id, kind, bytes, ready });
+  }
+  return inventory;
 }
 
 export async function buildServer(env = process.env) {
@@ -150,23 +190,14 @@ export async function buildServer(env = process.env) {
     });
   }
 
-  // Rows in flight cover both bytes already received and their remaining reservation.
-  // After a process stop, reconcile pending admissions against the local TUS datastore.
-  for (const row of quota.unsettled()) {
-    const meta = await local.describeArtifact(row.id);
-    if (!meta) { quota.release(row.id, now()); continue; }
-    if (meta.ready) { quota.confirm(row.id); quota.ready(row.id); continue; }
-    try {
-      await local.datastore.getUpload(uploadIdOf(meta));
-      quota.confirm(row.id);
-    } catch (error) {
-      if (error.status_code !== 404 && error.statusCode !== 404) throw error;
-      await local.remove(row.id);
-      quota.release(row.id, now());
-    }
-  }
   const prune = () => quota.prune(now(), Math.max(ownerTTL, viewTTL));
-  prune();
+  try {
+    quota.reconcile(await storageInventory(local), now());
+    prune();
+  } catch (error) {
+    quota.close();
+    throw error;
+  }
   const cleanup = setInterval(prune, 15 * 60 * 1000);
   cleanup.unref();
 

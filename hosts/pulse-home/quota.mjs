@@ -28,7 +28,10 @@ export class PublishQuota {
       CREATE INDEX IF NOT EXISTS client_starts ON starts (client, started);
       CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, anchor TEXT NOT NULL, kind TEXT NOT NULL,
         bytes INTEGER NOT NULL, state TEXT NOT NULL, removed INTEGER);
-      CREATE UNIQUE INDEX IF NOT EXISTS active_kind ON artifacts(anchor, kind) WHERE state != 'removed';
+      -- Older hosts allowed multiple files of the same kind. Keep every one in
+      -- the budget. New creates enforce uniqueness inside admit's write lock.
+      CREATE INDEX IF NOT EXISTS active_family ON artifacts(anchor, kind) WHERE state != 'removed';
+      DROP INDEX IF EXISTS active_kind;
       CREATE TABLE IF NOT EXISTS video_replies (
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, child TEXT NOT NULL UNIQUE,
         parent TEXT NOT NULL, at_ms INTEGER NOT NULL, expires INTEGER);
@@ -125,23 +128,42 @@ export class PublishQuota {
 
   // Refund unsuccessful creates only. Canceling a successfully created TUS upload keeps its start.
   release(id, now) {
-    this.transaction(() => {
-      // Idle, unfinished TUS creates may be reclaimed under the same reservation.
-      this.db.prepare("DELETE FROM video_replies WHERE parent=? OR (child=? AND expires IS NOT NULL)").run(id, id);
-      const row = this.db.prepare("SELECT anchor FROM artifacts WHERE id=?").get(id);
-      if (!row) return;
-      this.db.prepare("UPDATE artifacts SET bytes=0, state='removed', removed=? WHERE id=?").run(now, id);
-      this.db.prepare(`DELETE FROM starts WHERE anchor=? AND confirmed=0
-        AND NOT EXISTS (SELECT 1 FROM artifacts WHERE anchor=? AND state!='removed')`).run(row.anchor, row.anchor);
-    });
+    this.transaction(() => this.#release(id, now));
+  }
+
+  #release(id, now) {
+    // Idle, unfinished TUS creates may be reclaimed under the same reservation.
+    this.db.prepare("DELETE FROM video_replies WHERE parent=? OR (child=? AND expires IS NOT NULL)").run(id, id);
+    const row = this.db.prepare("SELECT anchor FROM artifacts WHERE id=?").get(id);
+    if (!row) return;
+    this.db.prepare("UPDATE artifacts SET bytes=0, state='removed', removed=? WHERE id=?").run(now, id);
+    this.db.prepare(`DELETE FROM starts WHERE anchor=? AND confirmed=0
+      AND NOT EXISTS (SELECT 1 FROM artifacts WHERE anchor=? AND state!='removed')`).run(row.anchor, row.anchor);
   }
 
   ready(id) {
     this.db.prepare("UPDATE artifacts SET state='ready' WHERE id=? AND state!='removed'").run(id);
   }
 
-  unsettled() {
-    return this.db.prepare("SELECT id, state FROM artifacts WHERE state IN ('admitting','uploading')").all();
+  // Reconcile both directions in one transaction before listening. Old families
+  // with no recorded IP keep their start without charging today's caller.
+  reconcile(inventory, now) {
+    this.transaction(() => {
+      const active = this.db.prepare("SELECT id FROM artifacts WHERE state!='removed'").all();
+      for (const { id } of active) {
+        if (!inventory.has(id)) this.#release(id, now);
+      }
+      const start = this.db.prepare(`INSERT INTO starts(anchor, client, started, confirmed) VALUES(?, 'legacy', 0, 1)
+        ON CONFLICT(anchor) DO UPDATE SET confirmed=1 WHERE confirmed=0`);
+      const restore = this.db.prepare(`INSERT INTO artifacts(id, anchor, kind, bytes, state) VALUES(?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes, state=excluded.state, removed=NULL
+        WHERE anchor=excluded.anchor AND kind=excluded.kind`);
+      for (const [id, { anchor, kind, bytes, ready }] of inventory) {
+        start.run(anchor);
+        const result = restore.run(id, anchor, kind, bytes, ready ? "ready" : "uploading");
+        if (!result.changes) throw new Error("Stored artifact conflicts with its original quota binding.");
+      }
+    });
   }
 
   prune(now, keepTombstonesSeconds) {

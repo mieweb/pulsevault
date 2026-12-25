@@ -12,7 +12,7 @@ The public unit enables `PULSEVAULT_VIDEO_REPLIES=true`. A host without this exa
 
 Anyone holding an original video link can view its thread and reserve a new video reply while enabled. This applies to existing links too. A reply has its own owner and view link and consumes the normal allowance. The quota database stores a reply's parent and child IDs, playhead, order and expiry. No bearer tokens or draft names enter the index. A finished reply appears when its owner requests a view link. Uploads authorized before disabling can finish and appear when re-enabled. Existing media links stay playable until their own expiry.
 
-The SQLite addition is an independent table and indexes created at startup. Keep the volume and secrets intact during rollout or rollback. The previous build ignores the new table. Verify posting, playback, nested replies and the switch using `node --test hosts/pulse-home/publish.test.mjs` with isolated data.
+The SQLite reply table and indexes are created at startup. Pending replies survive the owner credential’s 30-second clock tolerance. This does not extend the expiry of a published reply. Verify posting, playback, nested replies and the switch using `npm run test:host` with isolated data on Node 24.
 
 ## Public allowance
 
@@ -22,10 +22,14 @@ A source IP may start two distinct Pulses per rolling 24 hours. Each Pulse may c
 
 ## Deployment
 
+Before accepting requests, the single host scans the local artifact metadata and reconciles the quota ledger. It counts stored bytes for finished files and reserves the full upload length for resumable transfers. Files from older installations count toward their original Pulse and the storage limit, including multiple files of one kind. A new upload still needs an unused kind. An existing Pulse never consumes another IP slot while any of its files remain. Missing media frees its quota and disappears from reply listings on restart.
+
+Back up media and SQLite state together before upgrading. Startup replaces the unique index on active file kinds so older duplicates can be counted. If those duplicates exist, a build requiring the old unique index cannot open the upgraded ledger. Restore the matching pre-upgrade snapshot for that rollback. To turn replies off, use the switch above and leave the data in place.
+
 The sample unit expects a `pulsevault` service account and a persistent volume for media and configuration. Set `PULSEVAULT_ISSUER` to the exact HTTPS origin, configure `HOST` and `PORT` for the listener, and keep a strong `PULSEVAULT_SECRET` and stable `PULSEVAULT_KEY_ID` in the root-owned environment file. For a reverse proxy, set `PULSEVAULT_TRUSTED_PROXY` there to the immediate trusted proxy address after verifying its forwarding policy. The default uses the direct peer address.
 
 The Node 24 checkout is at `/opt/pulsevault/repo`. The dedicated volume at `/mnt/pulse-data` holds uploaded media, quota state and the root-readable `config/public.env` file. Retain the issuer, signing key and key ID across updates so existing links keep working. Back up the volume separately from the guest.
 
-To release a reviewed commit, build the root with `npm ci` and `npm run build`. The host uses the root Fastify dependency. Install [pulsevault.service](pulsevault.service) in `/etc/systemd/system`, reload systemd and restart `pulsevault`. Verify both capabilities, a direct reservation, a resumable upload and playback using a read-only link. Run `node --test hosts/pulse-home/publish.test.mjs` to check both upload formats and persistence against an isolated local host. Check quota exhaustion on an isolated instance so the test does not use the public caller's allowance.
+To release a reviewed commit, build the root with `npm ci` and `npm run build`. The host uses the root Fastify dependency. Install [pulsevault.service](pulsevault.service) in `/etc/systemd/system`, reload systemd and restart `pulsevault`. Verify both capabilities, a direct reservation, a resumable upload and playback using a read-only link. Run `npm run test:host` to check both upload formats and persistence against an isolated local host. Check quota exhaustion on an isolated instance so the test does not use the public caller's allowance.
 
 The phone’s destination picker, editable collaboration links, and larger allowances with Apple or Google sign-in are tracked in [Pulse issue #434](https://github.com/mieweb/pulse/issues/434).

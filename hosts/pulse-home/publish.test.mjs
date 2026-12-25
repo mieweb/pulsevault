@@ -1,20 +1,32 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, utimes } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createLocalStorage, issueCapabilityToken } from "@mieweb/pulsevault";
 import { makeMp4, tusCreate, uploadFull } from "../../test/helpers.mjs";
 import { buildServer } from "./server.mjs";
 import { DAY, PULSE_BYTES, PublishQuota } from "./quota.mjs";
 
-async function isolatedHost(t) {
+async function isolatedHost(t, settings = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "pulse-home-test-"));
   const env = { PULSEVAULT_ISSUER: "https://vault.example.org", PULSEVAULT_SECRET: "fixture-only",
-    PULSEVAULT_DATA_DIR: dir, PULSEVAULT_TRUSTED_PROXY: "127.0.0.1" };
+    PULSEVAULT_DATA_DIR: dir, PULSEVAULT_TRUSTED_PROXY: "127.0.0.1", ...settings };
   let app;
   const host = {
     dir,
+    owner(artifactId) {
+      const token = issueCapabilityToken(artifactId, env.PULSEVAULT_SECRET, {
+        keyId: "demo-1", issuer: env.PULSEVAULT_ISSUER,
+      });
+      return { Authorization: "Bearer " + token };
+    },
+    async stop() {
+      if (app) await app.close();
+      app = undefined;
+    },
     get core() { return app.pulseVaultCore; },
     async start(replies = "false") {
       if (app) await app.close();
@@ -136,6 +148,95 @@ test("marked MP4s retain their bytes and legacy publications share the same allo
   const third = await reserve();
   assert.equal((await tusCreate(url, prefix, { ...third, filename: "pulse.mp4", kind: "video",
     pulseFormat: "mp4-v1", size: body.length })).status, 429);
+});
+
+test("startup counts legacy families, duplicate sidecars and resumable bytes exactly once", async (t) => {
+  const host = await isolatedHost(t, { PULSEVAULT_MAX_STORED_BYTES: PULSE_BYTES + 2000 });
+  await host.start();
+  await host.stop();
+  const db = new DatabaseSync(path.join(host.dir, ".publish-quota.sqlite"));
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS active_kind ON artifacts(anchor, kind) WHERE state!='removed'");
+  db.close();
+  const local = createLocalStorage({ workspaceDir: host.dir });
+  const video = randomUUID();
+  const pending = randomUUID();
+  // Pre-ledger media may lack TUS records and include several files of the same kind.
+  for (const [id, kind, ext, bytes] of [
+    [video, "video", ".mp4", PULSE_BYTES - 100],
+    [randomUUID(), "captions", ".vtt", 30],
+    [randomUUID(), "captions", ".vtt", 50],
+  ]) {
+    const key = await local.reserveUpload({ artifactId: id, kind, ext, filename: "file" + ext,
+      relatedTo: id === video ? undefined : video });
+    await writeFile(path.join(host.dir, key), Buffer.alloc(bytes));
+    await local.markReady(id);
+  }
+  const id = await local.reserveUpload({ artifactId: pending, kind: "video", ext: ".mp4", filename: "clip.mp4" });
+  await local.datastore.create({ id, size: 1000, offset: 0 });
+
+  let url = await host.start();
+  const create = (size, relatedTo, kind = "video") => {
+    const artifactId = randomUUID();
+    return tusCreate(url, "/pulsevault", { artifactId, relatedTo, size, kind,
+      filename: { video: "video.mp4", captions: "captions.vtt", thumbnail: "cover.jpg" }[kind],
+      headers: host.owner(relatedTo ?? artifactId) });
+  };
+  assert.equal((await create(21, video, "thumbnail")).status, 413);
+  assert.equal((await create(1, video, "captions")).status, 409);
+  assert.equal((await create(1021)).status, 507);
+  assert.equal((await create(500)).status, 201);
+  url = await host.start();
+  assert.equal((await create(500)).status, 201);
+  // Both IP starts have been spent. Adding to an existing family is still allowed.
+  assert.equal((await create(20, video, "thumbnail")).status, 201);
+  assert.equal((await create(1, pending, "captions")).status, 507);
+});
+
+test("startup preserves partial media without TUS metadata and skips missing bytes", async (t) => {
+  const host = await isolatedHost(t, { PULSEVAULT_MAX_STORED_BYTES: 1024 });
+  const local = createLocalStorage({ workspaceDir: host.dir });
+  const partial = randomUUID();
+  const reserve = artifactId => local.reserveUpload({ artifactId, kind: "video", ext: ".mp4", filename: "clip.mp4" });
+  const key = await reserve(partial);
+  await writeFile(path.join(host.dir, key), makeMp4(1024));
+  const missing = await reserve(randomUUID());
+  await local.datastore.create({ id: missing, size: 40, offset: 0 });
+  await rm(path.join(host.dir, missing));
+  const url = await host.start();
+  assert.ok(await local.describeArtifact(partial));
+  const id = randomUUID();
+  assert.equal((await tusCreate(url, "/pulsevault", { artifactId: id, kind: "video",
+    size: 1, filename: "file.mp4", headers: host.owner(id) })).status, 507);
+});
+
+test("startup releases a deleted ready reply and removes its playback listing", async (t) => {
+  const host = await isolatedHost(t, { PULSEVAULT_MAX_STORED_BYTES: 2048 });
+  let url = await host.start("true");
+  const prefix = "/pulsevault";
+  const parent = randomUUID();
+  const pathFor = id => url + prefix + "/artifacts/" + id;
+  async function publish(artifactId, headers) {
+    await uploadFull(url, prefix, { artifactId, headers, kind: "video" });
+    const share = await fetch(pathFor(artifactId) + "/view-link", { method: "POST", headers });
+    assert.equal(share.status, 200);
+    return (await share.json()).token;
+  }
+  const view = await publish(parent, host.owner(parent));
+  const headers = { Authorization: "Bearer " + view };
+  const list = async () => (await (await fetch(pathFor(parent) + "/replies", { headers })).json()).replies;
+  const reservation = await fetch(pathFor(parent) + "/replies", { method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ atMs: 42 }) });
+  const child = await reservation.json();
+  await publish(child.artifactId, { Authorization: "Bearer " + child.token });
+  assert.equal((await list()).length, 1);
+  await host.stop();
+  // Simulate a stop between the storage removal and the quota transaction.
+  const local = createLocalStorage({ workspaceDir: host.dir });
+  assert.equal(await local.remove(child.artifactId), true);
+  url = await host.start("true");
+  assert.deepEqual(await list(), []);
+  const replacement = randomUUID();
+  await publish(replacement, { ...host.owner(replacement), "X-Forwarded-For": "192.0.2.77" });
 });
 
 test("the rolling window, refunds and stored byte budget use actual upload admissions", () => {
