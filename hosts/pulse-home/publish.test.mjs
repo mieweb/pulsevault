@@ -418,6 +418,25 @@ test("thread cursors are stable across new reservations and expired entries are 
   } finally { quota.close(); }
 });
 
+test("protocol rejections consume the same per-route allowance before parsing the body", async (t) => {
+  const host = await isolatedHost(t);
+  const base = await host.start("true");
+  const thread = "/pulsevault/artifacts/" + randomUUID() + "/replies";
+  for (const [path, method, limit] of [
+    ["/pulsevault/reservations", "POST", 30], [thread, "POST", 30], [thread, "GET", 60],
+  ]) {
+    const old = await fetch(base + path, {
+      method,
+      headers: { "Pulse-Client": "Pulse/1; protocol=1", "Content-Type": "application/json" },
+      body: method === "POST" ? "invalid JSON" : undefined,
+    });
+    assert.equal(old.status, 426);
+    assert.equal(old.headers.get("x-ratelimit-remaining"), String(limit - 1));
+    const current = await fetch(base + path, { method });
+    assert.equal(current.headers.get("x-ratelimit-remaining"), String(limit - 2));
+  }
+});
+
 test("thread and page limits apply before authorization, per route and client, independently of playback", async (t) => {
   const host = await isolatedHost(t);
   const base = await host.start("true");

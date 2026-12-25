@@ -16,7 +16,7 @@ The SQLite reply table and indexes are created at startup. Pending replies survi
 
 ## Public allowance
 
-Per-minute limits are separate for each route and client IP. The homepage, its script and the thread list each allow 60 requests per minute. Each reservation route allows 30 requests per minute. These limits include invalid requests and apply before media lookups or authorization. They do not count video playback ranges or TUS chunks.
+Per-minute limits are separate for each route and client IP. The homepage, its script and the thread list each allow 60 requests per minute. Each reservation route allows 30 requests per minute. These limits include invalid requests and apply before protocol checks, body parsing, media lookups or authorization. They do not count video playback ranges or TUS chunks.
 
 A source IP may start two distinct Pulses per rolling 24 hours. Each Pulse may contain up to 10 MiB in total. That limit applies to the compiled MP4 or, for the earlier format, to the sum of the video and its related files. Fetching a reservation, sending another part of the same Pulse, and resuming a transfer do not use another publish slot. People who share a public IP share its allowance. The service returns HTTP 429 with a retry time for the rolling IP limit and HTTP 413 for an oversize Pulse. It stores a keyed digest of the source IP in the quota ledger. The host caps the total admitted media at 8 GiB by default. The anonymous host has no public upload index or password-based account routes.
 
