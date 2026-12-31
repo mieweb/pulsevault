@@ -3,7 +3,7 @@
 <!-- BEGIN GENERATED: protocol-version (from package.json pulseProtocol — edit that, then run `npm run protocol`) -->
 | | |
 |---|---|
-| Spec revision | `2.10` |
+| Spec revision | `2.11` |
 | Protocol majors accepted | 2 |
 <!-- END GENERATED: protocol-version -->
 
@@ -566,6 +566,30 @@ right after the upload finishes, while its pairing token is still valid; a
 server without `viewLinks` offers no shareable link, and the client MUST NOT
 share the pairing token in its place.
 
+#### Share previews (optional, protocol 2.11)
+
+For a video whose creator and host allow a link preview, a successful view-link
+response MAY include a `Pulse-Preview` header. Its value is an opaque identifier
+matching `^[A-Za-z0-9_-]{16,256}$`. The JSON response is unchanged. A client
+that recognizes this header can share the following HTTPS URL on the same
+server and prefix, keeping the view token in the fragment.
+
+```text
+{prefix}/previews/<previewId>#id=<artifactId>&token=<viewToken>
+```
+
+Without a valid header, use the ordinary playback link. Do not infer preview
+support from a protocol revision or `singleFileMp4`. A server advertising a
+preview MUST make the page and its image available when issuing the link.
+The initial HTML includes an absolute [Open Graph](https://ogp.me/) `og:image`
+URL. A crawler can retrieve the page and JPEG without cookies or JavaScript.
+Opening the full link also provides playback using the fragment.
+
+The preview ID MUST NOT authorize playback, related artifacts, replies or
+changes. Preview HTML and its image URL MUST NOT contain playback or upload
+credentials. Stop serving the preview when the link expires or the upload
+is removed or replaced. Third-party services may keep their own cached copies.
+
 ### 6.5 Status and poster (optional, protocol 2.3)
 
 A server MAY expose `GET {prefix}/artifacts/<artifactId>/status`, authorized
@@ -582,10 +606,10 @@ why it was skipped (the original then serves). While a conversion runs it may
 report how far it has got (`progress`, 0–1, protocol 2.6); a conversion still
 waiting for its turn has none. The response MUST NOT be cached.
 
-A server MAY also expose `GET {prefix}/artifacts/<videoId>/poster`: the finished
-thumbnail `relatedTo` the video (§8), served exactly as §6.2 serves an artifact
-and authorized as opening the video, so whoever may watch it may see its poster.
-It returns `404` until the thumbnail has landed.
+A server MAY also expose `GET {prefix}/artifacts/<videoId>/poster`, authorized
+as opening the video. Serve the embedded title card if supported (§8), or
+the finished thumbnail `relatedTo` the video as in §6.2. Return `404` when
+no poster is available. The public preview does not change this authorization.
 
 An unfinished upload whose client died (an app killed mid-upload sends no
 TUS `DELETE`) would otherwise answer `409` to every later create of the same
@@ -678,6 +702,7 @@ a server it paired with earlier: a server can be upgraded in between.
 | 2.8 | Added optional `singleFileMp4` capability (§2) and `pulseFormat: mp4-v1` on a single published video anchor (§8). Related-artifact uploads continue to work. |
 | 2.9 | Added opt-in discovery of a host’s anonymous upload reservation endpoint (§2.1). |
 | 2.10 | Added optional discovery, listing and reservations for timestamped video replies (§2.2). |
+| 2.11 | Added the optional `Pulse-Preview` response header and share page (§6.4), and described embedded JPEG title cards (§8). |
 
 ## 8. Artifact relationships (`relatedTo`)
 
@@ -692,6 +717,13 @@ this form. A receiver offering it MUST accept the anchor as complete on its own 
 preserve its original bytes for download. It MAY derive playback renditions,
 captions or posters separately. The marker identifies the client’s chosen format.
 It does not authenticate embedded credits or validate the file.
+
+A creator-selected title card can travel as one embedded JPEG in
+`moov/udta/meta/ilst/covr/data` (iTunes type 13, followed by four locale bytes
+and the JPEG). Use at most 512 KiB and at most 2048 pixels on either edge.
+Extract the picture from the original file before converting any rendition.
+Prefer the approved picture over an automatically chosen frame. An absent
+or unreadable card does not prevent playback.
 
 If the capability is absent or false, a conforming client MUST use the existing
 related-artifact form below. Check the flag itself before a new upload. The

@@ -30,6 +30,7 @@ import {
 } from './lib/retention.js';
 import { pulseVaultError, statusCodeOf } from './lib/errors.js';
 import { isUuid } from './lib/uuid.js';
+import { readPublishedTitleCard } from './lib/title-card.js';
 import { webReadyAvailable, type WebReadyResult } from './lib/web-ready.js';
 import { type PulseVaultLogger, consoleLogger } from './lib/request.js';
 import type {
@@ -54,7 +55,7 @@ import {
 import { buildCapabilities, PROTOCOL_VERSION } from './lib/capabilities.js';
 import { outdatedClientRejection } from './lib/protocol.js';
 
-export { PROTOCOL_VERSION, outdatedClientRejection };
+export { PROTOCOL_VERSION, outdatedClientRejection, readPublishedTitleCard };
 
 export type PulseVaultCoreCacheOptions = {
   cacheControl?: boolean;
@@ -887,6 +888,9 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
         writeJson(res, 403, pulseVaultError('No view link for this artifact'));
         return;
       }
+      if (typeof link.preview === 'string' && link.preview !== link.token && /^[A-Za-z0-9_-]{16,256}$/.test(link.preview)) {
+        res.setHeader('Pulse-Preview', link.preview);
+      }
       writeJson(res, 200, { token: link.token, expiresAt: link.expiresAt });
     } catch (err) {
       failClosed(res, err, 'view link');
@@ -1095,9 +1099,8 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
   };
 
   /**
-   * `GET /artifacts/:artifactId/poster`: the finished thumbnail `relatedTo` the video, served as
-   * the artifact route would serve it. Authorized as `resolve` on the video, so whoever may watch
-   * it may see its poster. 404 until the poster has landed.
+   * `GET /artifacts/:artifactId/poster`: authorize as `resolve` on the video, then serve
+   * its embedded title card or finished related thumbnail. 404 until a poster is available.
    */
   const handlePoster = async (
     req: IncomingMessage,
@@ -1111,6 +1114,16 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
       const prepared = await prepareArtifactRequest(req, res, artifactId, 'resolve', token);
       if (!prepared) return;
       const { video, thumbnail } = await getPulse(artifactId);
+      // A published cover is available on the first read, even with webReady disabled.
+      const card = video && await readPublishedTitleCard(storage, video);
+      if (card) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Content-Length', card.jpeg.length);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end(card.jpeg);
+        return;
+      }
       const resolved = thumbnail ? await storage.resolve(thumbnail.artifactId) : null;
       if (!resolved) {
         // A video stored before posters were made: one is made in the background, and the

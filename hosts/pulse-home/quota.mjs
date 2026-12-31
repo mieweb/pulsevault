@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 export const PULSE_BYTES = 10 * 1024 * 1024;
@@ -38,6 +39,10 @@ export class PublishQuota {
         sequence INTEGER PRIMARY KEY AUTOINCREMENT, child TEXT NOT NULL UNIQUE,
         parent TEXT NOT NULL, at_ms INTEGER NOT NULL, expires INTEGER);
       CREATE INDEX IF NOT EXISTS thread ON video_replies(parent, sequence);
+      CREATE TABLE IF NOT EXISTS previews (
+        key TEXT PRIMARY KEY, video TEXT NOT NULL, generation TEXT NOT NULL, expires INTEGER NOT NULL,
+        UNIQUE(video, generation, expires));
+      CREATE INDEX IF NOT EXISTS preview_expiry ON previews(expires);
     `);
   }
 
@@ -79,6 +84,20 @@ export class PublishQuota {
       FROM video_replies r JOIN artifacts a ON a.id=r.child
       WHERE r.parent=? AND r.sequence<? AND r.expires>? AND a.state='ready' AND a.kind='video'
       ORDER BY r.sequence DESC LIMIT 51`).all(parent, before, now);
+  }
+
+  // Keep preview access separate from playback. A later view link must never extend an older
+  // preview's lifetime, even if both links point to the same upload.
+  issuePreview(video, generation, expires) {
+    this.db.prepare("INSERT OR IGNORE INTO previews(key, video, generation, expires) VALUES(?,?,?,?)")
+      .run(randomUUID(), video, generation, expires);
+    return this.db.prepare("SELECT key FROM previews WHERE video=? AND generation=? AND expires=?")
+      .get(video, generation, expires).key;
+  }
+
+  preview(key, now) {
+    return this.db.prepare("SELECT video, generation, expires FROM previews WHERE key=? AND expires>?")
+      .get(key, now);
   }
 
   reserved(id) {
@@ -142,6 +161,7 @@ export class PublishQuota {
     this.db.prepare("DELETE FROM upload_offsets WHERE id=?").run(id);
     // Idle, unfinished TUS creates may be reclaimed under the same reservation.
     this.db.prepare("DELETE FROM video_replies WHERE parent=? OR (child=? AND expires IS NOT NULL)").run(id, id);
+    this.db.prepare("DELETE FROM previews WHERE video=?").run(id);
     const row = this.db.prepare("SELECT anchor FROM artifacts WHERE id=?").get(id);
     if (!row) return;
     this.db.prepare("UPDATE artifacts SET bytes=0, state='removed', removed=? WHERE id=?").run(now, id);
@@ -186,6 +206,7 @@ export class PublishQuota {
       this.db.prepare("DELETE FROM reservations WHERE expires < ? AND issued <= ?").run(cutoff, now - 3600);
       this.db.prepare(`DELETE FROM video_replies WHERE expires <= ? OR
         (expires IS NULL AND NOT EXISTS (SELECT 1 FROM reservations WHERE id=child))`).run(now);
+      this.db.prepare("DELETE FROM previews WHERE expires <= ?").run(now);
       this.db.prepare("DELETE FROM artifacts WHERE state='removed' AND removed < ?").run(now - keepTombstonesSeconds);
     });
   }

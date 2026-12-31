@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { readPublishedTitleCard } from './title-card.js';
 import {
   CONFORM_TARGET,
   ensureWebReady,
@@ -355,7 +356,8 @@ export function createCompletionRunner(opts: CompletionRunnerOptions): Completio
         if (before !== 'none') return before === 'ready' ? 'done' : 'retry';
         const localPath = await (storage as LocalPathStorage).getLocalPath?.(videoId);
         if (typeof localPath !== 'string') return 'done';
-        const bytes = await extractPosterFrame(localPath, { ...webReady, logger });
+        const card = await readPublishedTitleCard(storage, video);
+        const bytes = card?.jpeg ?? await extractPosterFrame(localPath, { ...webReady, logger });
         if (!bytes) return 'retry';
         // A client thumbnail that arrived while the frame was made: no poster needed. One that
         // lands after this check still wins, in `getPulse`, over the `generated` poster.

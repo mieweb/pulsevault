@@ -24,7 +24,7 @@ import pulseVault, {
   probeVideo,
 } from "../dist/app.js";
 import { createHash } from "node:crypto";
-import { makeMp4, tusCreate, tusPatch, tusDelete, tusHead, uploadFull } from "./helpers.mjs";
+import { RED_CARD, titleCardMp4, makeMp4, tusCreate, tusPatch, tusDelete, tusHead, uploadFull } from "./helpers.mjs";
 import { startMockS3 } from "./mock-s3.mjs";
 
 const PREFIX = "/pulsevault";
@@ -2031,6 +2031,47 @@ test("content types: the .pulse manifest is JSON; .mov/.m4v/.srt are served righ
       body: Buffer.from('{"version":1,"type":"beat-manifest","durationMs":0,"beats":[]}'),
     });
     assert.equal((await fetch(ctx.url(`/artifacts/${manifestId}`))).headers.get("content-type"), "application/json");
+  } finally {
+    await ctx.teardown();
+  }
+});
+
+test("a published title card wins over a generated frame and belongs to the video's generation", async () => {
+  const ctx = await startLocal({ pluginOptions: { singleFileMp4: true, webReady: { completeAfter: true } } });
+  try {
+    const id = randomUUID();
+    const body = titleCardMp4(RED_CARD);
+    await uploadFull(ctx.baseUrl, PREFIX, { artifactId: id, body, pulseFormat: "mp4-v1" });
+    const jpg = await waitForThumbnail(ctx, id, 3000);
+    assert.ok(jpg?.generated);
+    assert.equal(jpg.relatedGeneration, (await ctx.storage.describeArtifact(id)).generation);
+    assert.deepEqual(await fs.readFile(await ctx.storage.getLocalPath(jpg.artifactId)), RED_CARD);
+    const poster = await fetch(ctx.url(`/artifacts/${id}/poster`));
+    assert.deepEqual(Buffer.from(await poster.arrayBuffer()), RED_CARD);
+    assert.deepEqual(await fs.readFile(await ctx.storage.getLocalPath(id)), body);
+  } finally {
+    await ctx.teardown();
+  }
+});
+
+test("a missing or malformed MP4 title card leaves the original playable and the poster absent", async () => {
+  const ctx = await startLocal({ pluginOptions: { singleFileMp4: true } });
+  try {
+    const largeEdge = Buffer.from(RED_CARD);
+    largeEdge.writeUInt16BE(2049, largeEdge.indexOf(Buffer.from([0xff, 0xc0])) + 5);
+    const invalidBox = titleCardMp4(RED_CARD);
+    invalidBox.writeUInt32BE(0xffffffff, invalidBox.indexOf("covr") - 4);
+    const fakeTag = titleCardMp4(RED_CARD);
+    fakeTag.write("mdat", fakeTag.indexOf("moov"));
+    for (const body of [makeMp4(256), invalidBox, fakeTag, titleCardMp4(RED_CARD, 14), titleCardMp4(largeEdge),
+      titleCardMp4(Buffer.from("not a jpeg")), titleCardMp4(RED_CARD.subarray(0, -2)),
+      titleCardMp4(Buffer.concat([RED_CARD, Buffer.alloc(512 * 1024)]))]) {
+      const id = randomUUID();
+      await uploadFull(ctx.baseUrl, PREFIX, { artifactId: id, body, pulseFormat: "mp4-v1" });
+      assert.equal((await fetch(ctx.url(`/artifacts/${id}/poster`))).status, 404);
+      const original = await fetch(ctx.url(`/artifacts/${id}`));
+      assert.deepEqual(Buffer.from(await original.arrayBuffer()), body);
+    }
   } finally {
     await ctx.teardown();
   }

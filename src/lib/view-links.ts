@@ -8,6 +8,8 @@ export type PulseVaultViewLink = {
   token: string;
   /** When the link stops working, in seconds since the Unix epoch. */
   expiresAt: number;
+  /** Optional identifier for a host-served preview page, sent in the Pulse-Preview header (§6.4). */
+  preview?: string;
 };
 
 /** The finished artifact a view link is being minted for. */
