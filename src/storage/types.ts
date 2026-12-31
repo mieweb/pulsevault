@@ -249,6 +249,9 @@ export interface PulseVaultStorage {
   /** TUS datastore used for resumable uploads. */
   readonly datastore: DataStore;
 
+  /** Clean up a raw object when datastore.remove cannot delete finalized uploads. */
+  removeUpload?(key: string): Promise<void>;
+
   /** One-time setup. Called once during plugin boot. */
   initialize?(): Promise<void>;
 

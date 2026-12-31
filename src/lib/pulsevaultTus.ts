@@ -30,6 +30,8 @@ export type {
  */
 export type PulseVaultTusContext = {
   request: PulseVaultRequest;
+  /** Configured mount that accepted this request. Shared aliases use one TUS locker. */
+  tusPath?: string;
   artifactId?: string;
   /** Kind resolved during TUS create; available on the same request only. */
   kind?: UploadKind;
@@ -389,13 +391,17 @@ export function createPulsevaultTusServer(options: PulsevaultTusOptions) {
     // headers; clients resolve it against the request URL they already used.
     generateUrl(_req, { path: tusBasePath, id }) {
       const encoded = Buffer.from(id, 'utf8').toString('base64url');
-      return `${tusBasePath}/${encoded}`;
+      const mount = pulseVaultTusContext.getStore()?.tusPath ?? tusBasePath;
+      return `${mount}/${encoded}`;
     },
     getFileIdFromRequest(_req, lastPath) {
       if (!lastPath) {
         return;
       }
-      return Buffer.from(lastPath, 'base64url').toString('utf8');
+      const id = Buffer.from(lastPath, 'base64url').toString('utf8');
+      // Only Pulse upload IDs belong on these routes, even when a host also uses
+      // the datastore for private Matrix media and mounts TUS without a hook.
+      return artifactIdFromUploadId(id) ? id : undefined;
     },
     onUploadFinish: async (_req, upload) => {
       // Completion sequence: validate → markReady → consumer hook. Each step

@@ -7,6 +7,11 @@ breaking changes, called out explicitly below.
 
 ## [Unreleased]
 
+- MX Vault and PulseVault now package the same build. The original default
+  Fastify plugin, core factory, protocol, storage layout and token formats remain available.
+- Added dual mounts through `mxVault` and `createMXVaultCore`, a Hono Node
+  adapter and a private local/S3 media store for mxchat.
+
 - Protocol 2.8 adds opt-in `singleFileMp4` for hosts that accept one published MP4 with
   embedded annotations. A marked `mp4-v1` video retains its original bytes through
   completion, replay and offline migration. Existing related-artifact uploads remain supported.

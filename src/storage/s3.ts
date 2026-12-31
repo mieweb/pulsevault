@@ -653,12 +653,7 @@ export async function createS3Storage(opts: S3StorageOptions): Promise<S3Storage
     cacheSet(artifactId, sidecarToCachedMeta(result, true));
   };
 
-  const remove = async (artifactId: string): Promise<boolean> => {
-    const meta = await loadMeta(artifactId);
-    // Evict before deleting so a racing `resolve` can't hand back a stale key.
-    metaCache.delete(artifactId);
-    if (!meta) return false;
-    const key = artifactKey(artifactId, meta.kind, meta.ext);
+  const removeUpload = async (key: string): Promise<void> => {
     // Abort any still-in-progress multipart upload (no-op / best-effort once
     // the upload has completed) so we never orphan an open multipart session.
     await Promise.allSettled([
@@ -669,13 +664,23 @@ export async function createS3Storage(opts: S3StorageOptions): Promise<S3Storage
     // complete.
     await (datastore as { clearCache?: (id: string) => Promise<void> }).clearCache?.(key);
     // Delete the finalized object, the @tus/s3-store `.info` sidecar, the incomplete part it
-    // parks between PATCHes (`.part`, left behind by its own removal), and our metadata
-    // sidecar. DeleteObject is idempotent, so this is safe whether or not the multipart abort
-    // above already removed some of them.
+    // parks between PATCHes (`.part`, left behind by its own removal). DeleteObject is
+    // idempotent even if the multipart abort already removed some of them.
     await Promise.all([
       client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })),
       client.send(new DeleteObjectCommand({ Bucket: bucket, Key: `${key}.info` })),
       client.send(new DeleteObjectCommand({ Bucket: bucket, Key: `${key}.part` })),
+    ]);
+  };
+
+  const remove = async (artifactId: string): Promise<boolean> => {
+    const meta = await loadMeta(artifactId);
+    // Evict before deleting so a racing `resolve` can't hand back a stale key.
+    metaCache.delete(artifactId);
+    if (!meta) return false;
+    const key = artifactKey(artifactId, meta.kind, meta.ext);
+    await removeUpload(key);
+    await Promise.all([
       client.send(new DeleteObjectCommand({ Bucket: bucket, Key: sidecarKey(artifactId) })),
       ...(meta.relatedTo
         ? [
@@ -873,6 +878,7 @@ export async function createS3Storage(opts: S3StorageOptions): Promise<S3Storage
 
   return {
     datastore,
+    removeUpload,
     bucket,
     reserveUpload,
     resolve,

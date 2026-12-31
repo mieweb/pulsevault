@@ -6,18 +6,8 @@ import type {
   FastifyRequest,
   FastifySchema,
 } from 'fastify';
-import type { PulseVaultCacheOptions } from '../app.js';
-import { createPulseVaultCore, PROTOCOL_VERSION, type PulseVaultCore } from '../core.js';
-import type {
-  PulseVaultOnUploadComplete,
-  PulseVaultOnArtifactEvent,
-} from '../lib/pulsevaultTus.js';
-import type { PulseVaultReplayOptions, PulseVaultWebReadyOptions } from '../lib/completion.js';
-import type { PulseVaultValidatePayload } from '../lib/magic.js';
-import { type PulseVaultAuthorize } from '../lib/authorize.js';
-import type { PulseVaultIssueViewLink } from '../lib/view-links.js';
-import type { PulseVaultAllowedExtensions } from '../lib/options.js';
-import type { PulseVaultStorage, UploadKind } from '../storage/types.js';
+import { PROTOCOL_VERSION, type PulseVaultCore } from '../core.js';
+import type { UploadKind } from '../storage/types.js';
 
 export type {
   PulseVaultAuthorize,
@@ -48,26 +38,7 @@ declare module 'fastify' {
 }
 
 export type PulseVaultRoutesOptions = {
-  storage: PulseVaultStorage;
-  maxUploadSize: number;
-  allowedExtensions: PulseVaultAllowedExtensions;
-  cache?: PulseVaultCacheOptions;
-  authorize?: PulseVaultAuthorize;
-  validatePayload?: PulseVaultValidatePayload;
-  onUploadComplete?: PulseVaultOnUploadComplete;
-  onArtifactEvent?: PulseVaultOnArtifactEvent;
-  issueViewLink?: PulseVaultIssueViewLink;
-  anonymousReservations?: boolean;
-  /** Advertise the host's opt-in video reply endpoints (§2.2). */
-  videoReplies?: boolean;
-  pulseShape?: boolean;
-  singleFileMp4?: boolean;
-  reclaim?: { idleSeconds?: number } | false;
-  lockWhenReady?: boolean;
-  webReady?: PulseVaultWebReadyOptions | boolean;
-  replayCompletions?: PulseVaultReplayOptions | false;
-  /** Receives the core this plugin built, so the (encapsulating) host plugin can expose it. */
-  onCore?: (core: PulseVaultCore) => void;
+  core: PulseVaultCore;
 } & FastifyPluginOptions;
 
 // Adds the OpenAPI-flavored fields without pulling `@fastify/swagger` into this
@@ -312,54 +283,8 @@ function paramToString(value: unknown): string {
 }
 
 const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fastify, opts) => {
-  const {
-    storage,
-    maxUploadSize,
-    allowedExtensions,
-    cache,
-    authorize,
-    validatePayload,
-    onUploadComplete,
-    onArtifactEvent,
-    issueViewLink,
-    singleFileMp4,
-    anonymousReservations,
-    videoReplies,
-    pulseShape,
-    reclaim,
-    lockWhenReady,
-    webReady,
-    replayCompletions,
-    onCore,
-  } = opts;
-
-  // All hook orchestration, tus glue, and artifact GET/DELETE logic lives in
-  // the framework-agnostic core (`../core.js`); this file only wires Fastify's
-  // routing/schema/lifecycle around it, so behavior can't drift from the
-  // `./core` entry point non-Fastify hosts use.
-  const core = createPulseVaultCore({
-    storage,
-    // `fastify.prefix` is `""` when the plugin is mounted at the root.
-    basePath: fastify.prefix,
-    maxUploadSize,
-    allowedExtensions,
-    cache,
-    authorize,
-    validatePayload,
-    onUploadComplete,
-    onArtifactEvent,
-    issueViewLink,
-    singleFileMp4,
-    anonymousReservations,
-    videoReplies,
-    pulseShape,
-    reclaim,
-    lockWhenReady,
-    webReady,
-    replayCompletions,
-    logger: fastify.log,
-  });
-  onCore?.(core);
+  // Every prefix uses the same TUS locks, completion queue, and storage lifecycle.
+  const { core } = opts;
 
   fastify.addContentTypeParser('application/offset+octet-stream', (_request, _payload, done) => {
     done(null);
@@ -371,7 +296,7 @@ const pulseVaultRoutes: FastifyPluginAsync<PulseVaultRoutesOptions> = async (fas
     // rejections, error translation) — hijack so Fastify doesn't also try to
     // manage this reply afterward.
     reply.hijack();
-    await core.handleTus(request.raw, reply.raw);
+    await core.handleTus(request.raw, reply.raw, fastify.prefix);
   };
   fastify.route({
     method: [...tusMethods],

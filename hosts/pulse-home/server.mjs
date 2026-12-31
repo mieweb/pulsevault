@@ -10,8 +10,8 @@ import fastifyRateLimit from "@fastify/rate-limit";
 import pulseVault, {
   buildUploadLink, createCapabilityAuthorize, createChecksumValidator, createLocalStorage,
   createMp4Sniffer, createViewLinkIssuer, issueCapabilityToken, issueViewToken, uploadIdOf, verifyViewToken,
-} from "@mieweb/pulsevault";
-import { PROTOCOL_VERSION, outdatedClientRejection } from "@mieweb/pulsevault/core";
+} from "@mieweb/mxvault";
+import { PROTOCOL_VERSION, outdatedClientRejection } from "@mieweb/mxvault/core";
 import { DAY, httpError, OWNER_CLOCK_TOLERANCE_SECONDS, PULSE_BYTES, PublishQuota } from "./quota.mjs";
 
 const home = path.dirname(fileURLToPath(import.meta.url));

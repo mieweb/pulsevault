@@ -1,7 +1,7 @@
 {
-  "name": "@mieweb/pulsevault",
-  "version": "0.9.0",
-  "description": "Resumable video uploads via TUS for Fastify (plugin) or any Node backend (framework-agnostic core), with a pluggable storage adapter and a filesystem-first local-storage default.",
+  "name": "@mieweb/mxvault",
+  "version": "0.10.0",
+  "description": "MXVault provides resumable TUS uploads and media storage for Node.js, with Fastify, Hono and framework-independent adapters and PulseVault compatibility.",
   "type": "module",
   "main": "./dist/app.js",
   "types": "./dist/app.d.ts",
@@ -21,6 +21,16 @@
       "import": "./dist/core.js",
       "default": "./dist/core.js"
     },
+    "./hono": {
+      "types": "./dist/hono.d.ts",
+      "import": "./dist/hono.js",
+      "default": "./dist/hono.js"
+    },
+    "./media": {
+      "types": "./dist/media.d.ts",
+      "import": "./dist/media.js",
+      "default": "./dist/media.js"
+    },
     "./assets/*": "./assets/*"
   },
   "files": [
@@ -29,6 +39,10 @@
     "core.d.ts",
     "augment.js",
     "augment.d.ts",
+    "hono.js",
+    "hono.d.ts",
+    "media.js",
+    "media.d.ts",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
@@ -40,7 +54,9 @@
   ],
   "scripts": {
     "build": "node scripts/gen-protocol-version.mjs && tsc",
-    "prepublishOnly": "npm run build",
+    "prepack": "npm run build",
+    "pack:packages": "npm run build && node scripts/pack-packages.mjs",
+    "test:packages": "npm run pack:packages && node --test test/packages.mjs",
     "pretest": "npm run build",
     "test": "node --test test/*.test.mjs",
     "test:host": "npm run build && node --test hosts/pulse-home/*.test.mjs",
@@ -60,7 +76,9 @@
     "video",
     "upload",
     "resumable",
-    "pulsevault"
+    "pulsevault",
+    "mxvault",
+    "hono"
   ],
   "author": "Medical Informatics Engineering, Inc.",
   "contributors": [
@@ -83,7 +101,17 @@
     "node": ">=22"
   },
   "peerDependencies": {
-    "fastify": "^5.12.1"
+    "@hono/node-server": "^2.2.0",
+    "fastify": "^5.12.1",
+    "hono": "^4 || ^5"
+  },
+  "peerDependenciesMeta": {
+    "@hono/node-server": {
+      "optional": true
+    },
+    "hono": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@fastify/send": "^4.1.1",
@@ -94,12 +122,14 @@
   "devDependencies": {
     "@fastify/rate-limit": "^11.2.0",
     "@fastify/swagger": "^9.9.0",
+    "@hono/node-server": "^2.2.0",
     "@types/express": "^5.0.6",
     "@types/node": "^25.9.6",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "express": "^5.2.1",
     "fastify": "^5.12.1",
+    "hono": "^5.0.7",
     "typescript": "^6.0.3"
   },
   "optionalDependencies": {

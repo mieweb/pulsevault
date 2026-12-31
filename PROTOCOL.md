@@ -10,8 +10,8 @@
 This document specifies the wire contract between a Pulse client and any
 server that wants to receive uploads from it. It is independent of
 `@mieweb/pulsevault` — a server that implements everything in this document
-is Pulse-compatible whether or not it uses this package. `@mieweb/pulsevault`
-is the reference implementation.
+is Pulse-compatible whether or not it uses this package. MX Vault ships the
+reference implementation as `@mieweb/mxvault` and `@mieweb/pulsevault`.
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD
 NOT**, and **MAY** in this document are to be interpreted as described in
