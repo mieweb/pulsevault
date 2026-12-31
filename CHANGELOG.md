@@ -7,6 +7,10 @@ breaking changes, called out explicitly below.
 
 ## [Unreleased]
 
+- Protocol 2.11 adds optional `Pulse-Preview` discovery for Open Graph share pages.
+  The public host serves creator-selected JPEGs from anonymous, single-file MP4s.
+  The authorized poster endpoint also serves embedded artwork on local storage.
+
 - Protocol 2.8 adds opt-in `singleFileMp4` for hosts that accept one published MP4 with
   embedded annotations. A marked `mp4-v1` video retains its original bytes through
   completion, replay and offline migration. Existing related-artifact uploads remain supported.

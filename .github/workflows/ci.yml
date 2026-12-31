@@ -4,7 +4,7 @@
 #             versioning rules in PROTOCOL.md §7.1 (version bump, major for breaking changes).
 # - e2e:      the fastify-auth-demo end to end against a real Postgres.
 # - pulse:    the Pulse app's own contract suite (mieweb/pulse
-#             src/features/upload/pv-integration.test.ts) against THIS build of the server — the
+#             src/features/upload/core/pv-integration.test.ts) against THIS build of the server — the
 #             check that catches a server change that breaks the app.
 name: CI
 
@@ -152,7 +152,9 @@ jobs:
       - name: Does this Pulse have the contract suite?
         id: suite
         run: |
-          if [ -f pulse/src/features/upload/pv-integration.test.ts ] && [ -f pulse/scripts/pv-test-server.mjs ]; then
+          if [ -f pulse/scripts/pv-test-server.mjs ] && {
+            [ -f pulse/src/features/upload/core/pv-integration.test.ts ] || [ -f pulse/src/features/upload/pv-integration.test.ts ]
+          }; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::mieweb/pulse@${{ steps.ref.outputs.ref }} has no contract suite yet (it arrives with mieweb/pulse#218); skipping."

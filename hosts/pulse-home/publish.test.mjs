@@ -6,7 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createLocalStorage, issueCapabilityToken } from "@mieweb/pulsevault";
-import { makeMp4, tusCreate, tusPatch, uploadFull } from "../../test/helpers.mjs";
+import { BLUE_CARD, RED_CARD, titleCardMp4, makeMp4, tusCreate, tusPatch, uploadFull } from "../../test/helpers.mjs";
 import { buildServer } from "./server.mjs";
 import { DAY, PULSE_BYTES, PublishQuota } from "./quota.mjs";
 
@@ -126,6 +126,7 @@ test("marked MP4s retain their bytes and legacy publications share the same allo
   const artifactPath = prefix + "/artifacts/" + marked.artifactId;
   const link = await fetch(url + artifactPath + "/view-link", { method: "POST", headers: marked.headers });
   assert.equal(link.status, 200);
+  assert.equal(link.headers.get("Pulse-Preview"), null, "no artwork, ordinary link");
   const { token: viewToken } = await link.json();
 
   const legacy = await reserve();
@@ -504,4 +505,84 @@ test("thread and page limits apply before authorization, per route and client, i
   assert.equal((await request("/pulsevault/artifacts/" + randomUUID() + "/replies")).status, 429);
   assert.notEqual((await request(video)).status, 429);
   assert.equal((await request("/pulsevault/reservations", "POST")).status, 201);
+});
+
+test("the first preview serves only the selected title card, per publication and across restarts", async (t) => {
+  const host = await isolatedHost(t);
+  let url = await host.start();
+  const prefix = "/pulsevault";
+  const origin = "https://vault.example.org";
+  async function publish(jpeg, reservation) {
+    const { artifactId, token } = reservation ?? await (await fetch(url + prefix + "/reservations", { method: "POST" })).json();
+    const headers = { Authorization: "Bearer " + token };
+    const body = titleCardMp4(jpeg);
+    await uploadFull(url, prefix, { artifactId, body, kind: "video", name: "PRIVATE DRAFT TITLE", headers, pulseFormat: "mp4-v1" });
+    const path = prefix + "/artifacts/" + artifactId;
+    const result = await fetch(url + path + "/view-link", { method: "POST", headers });
+    assert.equal(result.status, 200);
+    const view = await result.json();
+    assert.deepEqual(Object.keys(view).sort(), ["expiresAt", "token"]);
+    const key = result.headers.get("Pulse-Preview");
+    assert.match(key, /^[A-Za-z0-9_-]{16,256}$/);
+    const pagePath = prefix + "/previews/" + key;
+    const imagePath = pagePath + "/image.jpg";
+    const page = await fetch(url + pagePath);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-type"), /text\/html/);
+    assert.match(page.headers.get("cache-control"), /no-store/);
+    const html = await page.text();
+    assert.ok(html.includes(`property="og:image" content="${origin}${imagePath}"`));
+    assert.ok(html.includes(`property="og:url" content="${origin}${pagePath}"`));
+    assert.ok(html.includes(`property="og:image:width" content="${jpeg === RED_CARD ? 24 : 32}"`));
+    assert.ok(!html.includes(view.token) && !html.includes(token) && !html.includes("PRIVATE DRAFT TITLE"));
+    const image = await fetch(url + imagePath);
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get("content-type"), "image/jpeg");
+    assert.equal((await host.core.getPulse(artifactId)).thumbnail, undefined, "no second stored copy");
+    assert.match(image.headers.get("cache-control"), /no-store/);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), jpeg);
+    assert.equal((await fetch(url + path + "/poster")).status, 401);
+    assert.equal((await fetch(url + path + "?token=" + key)).status, 403);
+    assert.equal((await fetch(url + path + "/poster?token=" + key)).status, 403);
+    const poster = await fetch(url + path + "/poster?token=" + view.token);
+    assert.deepEqual(Buffer.from(await poster.arrayBuffer()), jpeg);
+    const download = await fetch(url + path + "?token=" + view.token);
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), body);
+    return { pagePath, imagePath, path, artifactId, token, headers, view };
+  }
+  const first = await publish(RED_CARD);
+  const retry = await fetch(url + first.path + "/view-link", { method: "POST", headers: first.headers });
+  const retryKey = retry.headers.get("Pulse-Preview");
+  assert.ok(retryKey);
+  const retryImage = await fetch(url + prefix + "/previews/" + retryKey + "/image.jpg");
+  assert.deepEqual(Buffer.from(await retryImage.arrayBuffer()), RED_CARD);
+  const second = await publish(BLUE_CARD);
+  assert.notEqual(first.pagePath, second.pagePath);
+  url = await host.start();
+  assert.deepEqual(Buffer.from(await (await fetch(url + first.imagePath)).arrayBuffer()), RED_CARD);
+  assert.deepEqual(Buffer.from(await (await fetch(url + second.imagePath)).arrayBuffer()), BLUE_CARD);
+  assert.equal((await fetch(url + first.path, { method: "DELETE", headers: first.headers })).status, 204);
+  assert.equal((await fetch(url + first.pagePath)).status, 404);
+  const replacement = await publish(BLUE_CARD, first);
+  assert.notEqual(replacement.pagePath, first.pagePath);
+  assert.equal((await fetch(url + first.imagePath)).status, 404);
+  const later = Math.max(second.view.expiresAt, replacement.view.expiresAt) * 1000;
+  t.mock.method(Date, "now", () => later);
+  assert.equal((await fetch(url + second.pagePath)).status, 404);
+  assert.equal((await fetch(url + replacement.imagePath)).status, 404);
+});
+
+test("a private upload with embedded artwork has an authorized poster but no public preview", async (t) => {
+  const host = await isolatedHost(t);
+  const url = await host.start();
+  const artifactId = randomUUID();
+  const headers = host.owner(artifactId);
+  await uploadFull(url, "/pulsevault", { artifactId, body: titleCardMp4(RED_CARD), headers, pulseFormat: "mp4-v1" });
+  const path = url + "/pulsevault/artifacts/" + artifactId;
+  const response = await fetch(path + "/view-link", { method: "POST", headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Pulse-Preview"), null);
+  assert.equal((await fetch(url + "/pulsevault/previews/" + artifactId)).status, 404);
+  const poster = await fetch(path + "/poster", { headers });
+  assert.deepEqual(Buffer.from(await poster.arrayBuffer()), RED_CARD);
 });

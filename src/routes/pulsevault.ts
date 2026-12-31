@@ -201,7 +201,16 @@ const viewLinkSchema: OpenApiRouteSchema = {
     required: ['artifactId'],
   },
   response: {
-    200: protocolSchema('view-link'),
+    200: {
+      ...protocolSchema('view-link'),
+      headers: {
+        'Pulse-Preview': {
+          description: 'Optional preview-only identifier for a host-served /previews/{id} page (protocol 2.11).',
+          type: 'string',
+          pattern: '^[A-Za-z0-9_-]{16,256}$',
+        },
+      },
+    },
     400: {
       description: '`artifactId` is not a valid UUID.',
       ...pulseVaultErrorResponse,
@@ -269,7 +278,7 @@ const artifactPosterSchema: OpenApiRouteSchema = {
   tags: ['pulsevault'],
   summary: "Serve a video's poster frame",
   description:
-    "Streams or redirects to the finished thumbnail `relatedTo` the video, exactly as `GET /artifacts/:artifactId` would serve it. Runs the `authorize` hook with `phase: \"resolve\"` on the video, so whoever may watch it may see its poster. 404 until the poster has landed.",
+    "Serves an embedded JPEG title card from a local published MP4, or streams or redirects to the finished thumbnail `relatedTo` the video, exactly as `GET /artifacts/:artifactId` would serve it. Runs the `authorize` hook with `phase: \"resolve\"` on the video, so whoever may watch it may see its poster. 404 until the poster has landed.",
   params: {
     type: 'object',
     properties: {

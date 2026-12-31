@@ -11,7 +11,8 @@ import pulseVault, {
   buildUploadLink, createCapabilityAuthorize, createChecksumValidator, createLocalStorage,
   createMp4Sniffer, createViewLinkIssuer, issueCapabilityToken, issueViewToken, uploadIdOf, verifyViewToken,
 } from "@mieweb/pulsevault";
-import { PROTOCOL_VERSION, outdatedClientRejection } from "@mieweb/pulsevault/core";
+import { PROTOCOL_VERSION, outdatedClientRejection, readPublishedTitleCard } from "@mieweb/pulsevault/core";
+import { registerPreviews } from "./previews.mjs";
 import { DAY, httpError, OWNER_CLOCK_TOLERANCE_SECONDS, PULSE_BYTES, PublishQuota } from "./quota.mjs";
 
 const home = path.dirname(fileURLToPath(import.meta.url));
@@ -162,6 +163,8 @@ export async function buildServer(env = process.env, availableBytes = diskFreeBy
   }
   app.post("/pulsevault/reservations", { preParsing: checkClient, config: { rateLimit: { max: 30 } } }, async (request, reply) => reserve(request, reply));
 
+  registerPreviews(app, { local, quota, baseUrl, now });
+
   if (videoReplies) {
     const thread = "/pulsevault/artifacts/:id/replies";
     async function viewer(request) {
@@ -311,7 +314,15 @@ export async function buildServer(env = process.env, availableBytes = diskFreeBy
       const link = await issueLink(request, ctx);
       // Already accepted replies can finish during a disabled interval. Keep their
       // association for re-enabling, with both public thread routes still closed.
-      if (link && ctx.kind === "video") quota.publishReply(ctx.artifactId, link.expiresAt);
+      if (link && ctx.kind === "video") {
+        quota.publishReply(ctx.artifactId, link.expiresAt);
+        // Only anonymous publications with an explicit title card opt into a public image.
+        // A former account upload or an ordinary auto-generated poster stays private.
+        const video = await local.describeArtifact(ctx.artifactId);
+        if (video?.context?.anonymous === true && await readPublishedTitleCard(local, video)) {
+          link.preview = quota.issuePreview(ctx.artifactId, video.generation, link.expiresAt);
+        }
+      }
       return link;
     },
   });

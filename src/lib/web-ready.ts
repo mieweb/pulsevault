@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { PulseVaultLogger } from './request.js';
+import { readMp4Box, type Mp4Box as Box } from './mp4-box.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -234,28 +235,15 @@ export async function readContainerRange(filePath: string): Promise<ContainerRan
     let budget = MAX_BOXES;
     // Set when a walk stops before its end: a malformed box, or the budget ran out.
     let incomplete = false;
-    type Box = { type: string; start: number; end: number };
     const header = Buffer.alloc(16);
     /** The boxes in [start, end), one header read at a time. */
     async function* boxes(start: number, end: number): AsyncGenerator<Box> {
       let at = start;
       while (at + 8 <= end) {
         if (budget-- <= 0) return void (incomplete = true);
-        const { bytesRead } = await fd.read(header, 0, 16, at);
-        if (bytesRead < 8) return void (incomplete = true);
-        let boxSize = header.readUInt32BE(0);
-        let headerSize = 8;
-        if (boxSize === 1) {
-          const large = bytesRead < 16 ? null : header.readBigUInt64BE(8);
-          if (large === null || large > BigInt(Number.MAX_SAFE_INTEGER)) return void (incomplete = true);
-          boxSize = Number(large);
-          headerSize = 16;
-        } else if (boxSize === 0) {
-          boxSize = end - at;
-        }
-        if (boxSize < headerSize || at + boxSize > end) return void (incomplete = true);
-        const box = { type: header.toString('latin1', 4, 8), start: at + headerSize, end: at + boxSize };
-        at += boxSize;
+        const box = await readMp4Box(fd, header, at, end);
+        if (!box) return void (incomplete = true);
+        at = box.end;
         yield box;
       }
       // 1–7 bytes left over: a box header cut short, unless they are zeros (QuickTime ends a list

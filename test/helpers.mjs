@@ -108,3 +108,22 @@ export async function uploadFull(
   assert.equal(patch.status, 204, "patch");
   return { body: payload, location };
 }
+
+// Tiny FFmpeg-generated 24x32 tomato and 32x24 blue frames. The first has no APP or
+// comment segments, like a metadata-stripped title card exported by Pulse Camera.
+const redFrame = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMgD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABAEBAQEAAAAAAAAAAAAAAAAAAAYHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAIAAYAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AuAS7UAAAAAAH/9k=", "base64");
+export const RED_CARD = Buffer.concat([redFrame.subarray(0, 2), redFrame.subarray(redFrame.indexOf(Buffer.from([0xff, 0xdb])))]);
+export const BLUE_CARD = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMgD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAAAwEBAQAAAAAAAAAAAAAAAAAAAAcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAAYACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCIClp4AAAAAA//2Q==", "base64");
+
+export function titleCardMp4(jpeg, type = 13) {
+  const box = (name, ...parts) => {
+    const bytes = Buffer.concat([Buffer.alloc(4), Buffer.from(name), ...parts]);
+    bytes.writeUInt32BE(bytes.length);
+    return bytes;
+  };
+  const metadata = Buffer.alloc(8);
+  metadata.writeUInt32BE(type);
+  const cover = box("covr", box("data", metadata, jpeg));
+  const meta = box("meta", Buffer.alloc(4), box("hdlr", Buffer.alloc(28)), box("ilst", cover));
+  return Buffer.concat([makeMp4(32), box("mdat", Buffer.alloc(2000)), box("moov", box("udta", meta))]);
+}

@@ -3,7 +3,7 @@
   "info": {
     "title": "Pulse upload protocol",
     "description": "The HTTP surface of the Pulse upload protocol, as implemented by @mieweb/pulsevault. Generated from the plugin's route schemas — see PROTOCOL.md for the full contract.",
-    "version": "2.10"
+    "version": "2.11"
   },
   "components": {
     "schemas": {}
@@ -968,6 +968,15 @@
         "responses": {
           "200": {
             "description": "A read-only view link to a finished artifact (PROTOCOL.md §6.4, protocol 2.2). The token opens the artifact, and the artifacts `relatedTo` it, as `GET {prefix}/artifacts/<id>?token=<token>` — nothing more, so it is safe to share. The server decides how long it works.",
+            "headers": {
+              "Pulse-Preview": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{16,256}$"
+                },
+                "description": "Optional preview-only identifier for a host-served /previews/{id} page (protocol 2.11)."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1246,7 +1255,7 @@
         "tags": [
           "pulsevault"
         ],
-        "description": "Streams or redirects to the finished thumbnail `relatedTo` the video, exactly as `GET /artifacts/:artifactId` would serve it. Runs the `authorize` hook with `phase: \"resolve\"` on the video, so whoever may watch it may see its poster. 404 until the poster has landed.",
+        "description": "Serves an embedded JPEG title card from a local published MP4, or streams or redirects to the finished thumbnail `relatedTo` the video, exactly as `GET /artifacts/:artifactId` would serve it. Runs the `authorize` hook with `phase: \"resolve\"` on the video, so whoever may watch it may see its poster. 404 until the poster has landed.",
         "parameters": [
           {
             "schema": {

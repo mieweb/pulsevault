@@ -236,7 +236,7 @@ The plugin mounts the following routes under `prefix` (`@mieweb/pulsevault/core`
 | `GET` | `/pulsevault/artifacts/:artifactId` | Stream or redirect to the uploaded artifact (any kind) |
 | `POST` | `/pulsevault/artifacts/:artifactId/view-link` | Mint a read-only view link to a finished artifact (only with [`issueViewLink`](#issueviewlink)) |
 | `GET` | `/pulsevault/artifacts/:artifactId/status` | Where an upload is: `uploading` (with progress), `processing`, `ready`, plus the host's recorded outcome (see [Status, outcome and pulses](#status-outcome-and-pulses)) |
-| `GET` | `/pulsevault/artifacts/:artifactId/poster` | A video's poster frame: the finished thumbnail `relatedTo` it, served like the artifact route |
+| `GET` | `/pulsevault/artifacts/:artifactId/poster` | The video’s embedded JPEG title card or its related thumbnail, authorized as opening the video |
 | `DELETE` | `/pulsevault/artifacts/:artifactId` | Delete a finalized upload (bytes + sidecar); refused once finished with [`lockWhenReady`](#lockwhenready) |
 
 \* `DELETE /pulsevault/upload/:id` is TUS termination, addressed by the upload URL: it removes the artifact whether the upload is still in flight (a cancel) or finished, exactly as `DELETE /pulsevault/artifacts/:artifactId` does by artifactId.
@@ -497,6 +497,12 @@ Off by default. Enable this option only alongside `anonymousReservations` and `i
 
 Optional — turns on read-only **view links** (protocol 2.2, `PROTOCOL.md` §6.4). The pairing token a client uploads with is a full capability: whoever holds it can upload to the artifact and delete it, so a watch link carrying it isn't safe to share. With this set, `POST {prefix}/artifacts/<id>/view-link` — authorized as `"share"` — calls it for a finished artifact and returns `{ token, expiresAt }`: a token that opens the artifact (and the artifacts `relatedTo` it) as `GET {prefix}/artifacts/<id>?token=…`. A host with `videoReplies` enabled also accepts it as proof of access to the original video. `/capabilities` reports `viewLinks: true`.
 
+A host that serves [Open Graph previews](PROTOCOL.md#share-previews-optional-protocol-211)
+can return an optional `preview` identifier alongside `token` and `expiresAt`
+from this hook. The plugin puts the identifier in the `Pulse-Preview`
+response header and keeps the two-field JSON body. The host owns the page,
+its image and their expiry. See the [public host](hosts/pulse-home/README.md#title-cards).
+
 You decide every link — how long it works, or whether this artifact gets one at all (return `null` to refuse; the client gets `403`). PulseVault sets no lifetime of its own. With capability tokens, `createViewLinkIssuer` signs view tokens that `createCapabilityAuthorize` accepts for opening artifacts only — never for uploading, deleting, or minting another link — and whose `expirySeconds` can be a number or decided per link:
 
 ```ts
@@ -614,7 +620,16 @@ const { video, thumbnail, captions, manifest } = await app.pulseVaultCore.getPul
 // One per kind; when a file was re-sent, the one that finished last (`readyAt`) wins.
 ```
 
-A page waiting on an upload polls `GET {prefix}/artifacts/<id>/status` (never cached) with the pairing token or a view token, and reads `outcome` once the host recorded one — no table, SSE route or polling method of the host's own. `GET {prefix}/artifacts/<videoId>/poster` serves the video's thumbnail the way the artifact route serves it, authorized as `resolve` on the video, and `404`s until the poster has landed, so a card asks by the video's id and nothing is copied onto the host's records.
+For a finished local `mp4-v1`, the authorized poster route reads a
+[creator-selected JPEG](PROTOCOL.md#single-file-publication-protocol-28)
+directly from the original MP4 on the first request. This works without
+`webReady` or FFmpeg. Hosts can also call `readPublishedTitleCard(storage, video)`
+from `@mieweb/pulsevault/core` with authorized `describeArtifact` metadata to
+get `{ jpeg, width, height }`. It returns `null` for missing or invalid artwork,
+replaced uploads and adapters without a local path. When web-ready poster
+generation is enabled it uses the embedded JPEG before trying a video frame.
+
+A page waiting on an upload polls `GET {prefix}/artifacts/<id>/status` (never cached) with the pairing token or a view token, and reads `outcome` once the host recorded one — no table, SSE route or polling method of the host's own. `GET {prefix}/artifacts/<videoId>/poster` serves the embedded card or related thumbnail, authorized as `resolve` on the video, and `404`s until the poster has landed, so a card asks by the video's id and nothing is copied onto the host's records.
 
 ### `validateProjectPayload` / `onProjectUploadComplete` (deprecated)
 
