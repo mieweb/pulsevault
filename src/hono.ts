@@ -21,19 +21,42 @@ export function mxVaultHono(
     // Hono rebuilds every HEAD response, including the already-sent marker.
     // Let it send the offset and other headers itself. There is no HEAD body.
     const head = incoming.method === 'HEAD' ? new ServerResponse(incoming) : undefined;
+    // Hono middleware (e.g. CORS) prepares headers on the Web response. Seed
+    // the Node response before the core calls writeHead, so Vault's own
+    // values win. Undo this on fallthrough so Hono can still remove headers.
+    const headers = c.res.headers;
+    const target = head ?? outgoing;
+    const previous = outgoing.getHeaders();
     let handled = true;
-    await core.handler(incoming, head ?? outgoing, () => {
-      handled = false;
-    });
+    try {
+      target.setHeaders(headers);
+      await core.handler(incoming, target, () => {
+        handled = false;
+      });
+    } finally {
+      if (!head && !outgoing.headersSent) {
+        for (const name of headers.keys()) {
+          const original = previous[name];
+          if (original === undefined) outgoing.removeHeader(name);
+          else outgoing.setHeader(name, original);
+        }
+      }
+    }
     if (!handled) return next();
-    // Downstream response middleware may add headers. Keep the exported
-    // marker shared by the Node adapter unchanged between requests.
-    if (!head) return RESPONSE_ALREADY_SENT.clone();
+    if (!head) {
+      // Assign a per-request marker. Hono merges prepared headers into it,
+      // and its Node adapter must see the materialized, already-sent response
+      // rather than treating the merged response as a new, cached empty body.
+      c.res = RESPONSE_ALREADY_SENT.clone();
+      void c.res.body;
+      return c.res;
+    }
 
-    const headers = new Headers();
+    // Replace earlier Hono values too, since Hono merges them on return.
     for (const [name, value] of Object.entries(head.getHeaders())) {
       if (value === undefined) continue;
       if (Array.isArray(value)) {
+        headers.delete(name);
         for (const item of value) headers.append(name, item);
       } else {
         headers.set(name, String(value));

@@ -11,6 +11,7 @@ import { createAdaptorServer } from "@hono/node-server";
 import express from "express";
 import Fastify from "fastify";
 import { Hono } from "hono";
+import { cors } from "hono/cors";
 import legacyPlugin, { mxVault, pulseVault } from "../dist/app.js";
 import {
   createCapabilityAuthorize,
@@ -152,6 +153,75 @@ test("an explicit MXVault prefix is isolated and the PulseVault default stays co
   }
   assert.equal((await app.inject("/tenant/capabilities")).statusCode, 200);
   assert.throws(() => createMXVaultCore({ storage, stripBasePath: false, maxUploadSize: 1024 }), /basePath/);
+});
+
+test("Hono preserves prepared host headers without overriding Vault or leaking into other routes", async (t) => {
+  const workspaceDir = await mkdtemp(join(tmpdir(), "mxvault-hono-"));
+  const storage = createLocalStorage({ workspaceDir });
+  await storage.initialize();
+  const core = createMXVaultCore({ storage, maxUploadSize: 1024 });
+  const errors = t.mock.method(console, "error", () => {});
+  const origin = "https://app.example.test";
+  const app = new Hono();
+  app.use("*", cors({ origin, credentials: true }));
+  app.use("*", async (c, next) => {
+    c.env.outgoing.setHeader("X-Host", "node");
+    c.header("X-Host", "hono");
+    c.header("Protocol-Version", "host-default");
+    c.header("Cache-Control", "public");
+    c.header("Upload-Offset", "999");
+    if (c.req.header("Origin") === origin) {
+      c.header("Set-Cookie", "one=1", { append: true });
+      c.header("Set-Cookie", "two=2", { append: true });
+    }
+    await next();
+  });
+  app.use("*", mxVaultHono(core));
+  app.get("/health", (c) => {
+    c.header("X-Host", undefined);
+    c.header("Protocol-Version", undefined);
+    c.header("Upload-Offset", undefined);
+    return c.text("ok");
+  });
+  const server = createAdaptorServer({ fetch: app.fetch });
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await core.shutdown();
+    await rm(workspaceDir, { recursive: true, force: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Origin: origin };
+  const capabilities = await fetch(base + "/mxvault/capabilities", { headers });
+  assert.equal(capabilities.status, 200);
+  assert.equal(capabilities.headers.get("access-control-allow-origin"), origin);
+  assert.equal(capabilities.headers.get("access-control-allow-credentials"), "true");
+  assert.equal(capabilities.headers.get("x-host"), "hono");
+  assert.deepEqual(capabilities.headers.getSetCookie(), ["one=1", "two=2"]);
+  assert.equal(capabilities.headers.get("protocol-version"), String((await capabilities.json()).protocolVersion));
+
+  const created = await tusCreate(base, "/pulsevault", {
+    artifactId: randomUUID(), filename: "clip.mp4", size: 512, headers,
+  });
+  assert.equal(created.status, 201);
+  const head = await fetch(base + created.headers.get("location"), {
+    method: "HEAD", headers: { ...headers, "Tus-Resumable": "1.0.0" },
+  });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("access-control-allow-origin"), origin);
+  assert.equal(head.headers.get("x-host"), "hono");
+  assert.deepEqual(head.headers.getSetCookie(), ["one=1", "two=2"]);
+  assert.equal(head.headers.get("cache-control"), "no-store");
+  assert.equal(head.headers.get("upload-offset"), "0");
+
+  const other = await fetch(base + "/health");
+  assert.equal(await other.text(), "ok");
+  assert.equal(other.headers.get("access-control-allow-origin"), null);
+  assert.deepEqual(other.headers.getSetCookie(), []);
+  assert.equal(other.headers.get("x-host"), "node");
+  assert.equal(other.headers.get("protocol-version"), null);
+  assert.equal(other.headers.get("upload-offset"), null);
+  assert.deepEqual(errors.mock.calls.map((call) => call.arguments), []);
 });
 
 test("validation and completion replay use the same records through either mount", async (t) => {
