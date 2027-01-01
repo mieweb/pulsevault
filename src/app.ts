@@ -1,25 +1,18 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import fp from 'fastify-plugin';
-import pulseVaultRoutes, { type PulseVaultAuthorize, type PulseVaultCore } from './routes/pulsevault.js';
+import pulseVaultRoutes, { type PulseVaultAuthorize } from './routes/pulsevault.js';
+import { createMXVaultCore, MXVAULT_PATHS, type PulseVaultCore } from './core.js';
 import type { PulseVaultOnUploadComplete, PulseVaultOnArtifactEvent } from './lib/pulsevaultTus.js';
 import type { PulseVaultValidatePayload } from './lib/magic.js';
 import type { PulseVaultIssueViewLink } from './lib/view-links.js';
 import type { PulseVaultReplayOptions, PulseVaultWebReadyOptions } from './lib/completion.js';
-import {
-  type PulseVaultRetentionOptions,
-  startRetentionSweep,
-  validateRetentionOptions,
-} from './lib/retention.js';
+import { type PulseVaultRetentionOptions, validateRetentionOptions } from './lib/retention.js';
 import type { PulseVaultStorage } from './storage/types.js';
 import {
-  normalizeAllowedExtensions,
   validateBasePath,
   validateMaxUploadSize,
   rejectRemovedOptions,
   validateAllowedExtensions,
-  warnIfUsingDeprecatedProjectHooks,
-  composeValidatePayload,
-  composeOnUploadComplete,
   type PulseVaultAllowedExtensionsInput,
 } from './lib/options.js';
 
@@ -199,79 +192,64 @@ export type PulseVaultPluginOptions = {
   onProjectUploadComplete?: PulseVaultOnUploadComplete;
 };
 
-const DEFAULT_DECORATOR_NAME = 'pulseVault';
-const DEFAULT_CORE_DECORATOR_NAME = 'pulseVaultCore';
+export type MXVaultPluginOptions = Omit<PulseVaultPluginOptions, 'prefix' | 'decoratorName' | 'coreDecoratorName'> & {
+  /** Register both defaults unless a single explicit prefix is supplied. */
+  prefix?: string;
+  /** Defaults to mxVault for the MXVault plugin. */
+  decoratorName?: string;
+  /** Defaults to mxVaultCore for the MXVault plugin. */
+  coreDecoratorName?: string;
+};
 
-const app: FastifyPluginAsync<PulseVaultPluginOptions> = async (fastify, opts) => {
+async function registerVault(
+  fastify: FastifyInstance,
+  opts: MXVaultPluginOptions,
+  canonical: boolean,
+): Promise<void> {
   rejectRemovedOptions(opts);
-  validateBasePath(opts.prefix, 'prefix');
+  if (!canonical && opts.prefix === undefined) {
+    throw new TypeError('The pulseVault plugin requires an explicit prefix');
+  }
+  const prefixes = opts.prefix === undefined ? MXVAULT_PATHS : [opts.prefix];
+  for (const prefix of prefixes) validateBasePath(prefix, 'prefix');
   validateMaxUploadSize(opts.maxUploadSize);
   validateAllowedExtensions(opts.allowedExtensions);
   validateRetentionOptions(opts.retention, opts.storage);
-  warnIfUsingDeprecatedProjectHooks(opts);
 
-  // Register the shutdown hook *before* awaiting initialize() so any partial
-  // state the adapter allocates mid-init still gets cleaned up if Fastify
-  // later tears the plugin down.
-  let retentionSweep: { stop: () => Promise<void> } | null = null;
-  let core: PulseVaultCore | null = null;
+  // Register shutdown before initialize so a failed boot still releases storage.
+  let core: PulseVaultCore | undefined;
   fastify.addHook('onClose', async () => {
-    // Waits for a sweep in progress, so it never runs against shut-down storage. The core's
-    // shutdown stops its completion queue and replay timer (and shuts storage down itself).
-    await retentionSweep?.stop();
     if (core) await core.shutdown();
     else await opts.storage.shutdown?.();
   });
   await opts.storage.initialize?.();
-  if (opts.retention) {
-    const { onArtifactEvent } = opts;
-    retentionSweep = startRetentionSweep(
-      opts.storage,
-      opts.retention,
-      fastify.log,
-      async ({ artifactId, kind }) => {
-        await onArtifactEvent?.({ phase: 'remove', artifactId, kind, reason: 'abandoned' });
-      },
-    );
-  }
 
-  const decoratorName = opts.decoratorName ?? DEFAULT_DECORATOR_NAME;
-  const allowedExtensions = normalizeAllowedExtensions(opts.allowedExtensions);
-
-  fastify.decorate(decoratorName, opts.storage);
-
-  await fastify.register(pulseVaultRoutes, {
-    prefix: opts.prefix,
-    storage: opts.storage,
-    maxUploadSize: opts.maxUploadSize,
-    allowedExtensions,
-    cache: opts.cache,
-    authorize: opts.authorize,
-    validatePayload: composeValidatePayload(opts.validatePayload, opts.validateProjectPayload),
-    onUploadComplete: composeOnUploadComplete(opts.onUploadComplete, opts.onProjectUploadComplete),
-    onArtifactEvent: opts.onArtifactEvent,
-    issueViewLink: opts.issueViewLink,
-    singleFileMp4: opts.singleFileMp4,
-    anonymousReservations: opts.anonymousReservations,
-    videoReplies: opts.videoReplies,
-    pulseShape: opts.pulseShape,
-    reclaim: opts.reclaim,
-    lockWhenReady: opts.lockWhenReady,
-    webReady: opts.webReady,
-    replayCompletions: opts.replayCompletions,
-    onCore: (built) => {
-      core = built;
-    },
+  const decorator = canonical ? 'mxVault' : 'pulseVault';
+  fastify.decorate(opts.decoratorName ?? decorator, opts.storage);
+  core = createMXVaultCore({
+    ...opts,
+    basePath: opts.prefix,
+    logger: fastify.log,
   });
-  if (!core) throw new Error('pulsevault: the routes plugin did not hand back its core');
-  fastify.decorate(opts.coreDecoratorName ?? DEFAULT_CORE_DECORATOR_NAME, core);
-};
+  for (const prefix of prefixes) {
+    await fastify.register(pulseVaultRoutes, { prefix, core });
+  }
+  fastify.decorate(opts.coreDecoratorName ?? `${decorator}Core`, core);
+}
 
-export default fp(app, {
-  name: 'pulsevault',
-  fastify: '5.x',
-});
+/** Existing Fastify entry point, including its explicit prefix and decorator names. */
+const legacyPlugin: FastifyPluginAsync<PulseVaultPluginOptions> = async (fastify, opts) =>
+  registerVault(fastify, opts, false);
+export const pulseVault = fp(legacyPlugin, { name: 'pulsevault', fastify: '5.x' });
+export default pulseVault;
 
+/** MXVault Fastify entry point with shared /mxvault and /pulsevault mounts. */
+const canonicalPlugin: FastifyPluginAsync<MXVaultPluginOptions> = async (fastify, opts) =>
+  registerVault(fastify, opts, true);
+export const mxVault = fp(canonicalPlugin, { name: 'mxvault', fastify: '5.x' });
+
+export { createMXVaultCore } from './core.js';
+export type { MXVaultCore, MXVaultCoreOptions } from './core.js';
 export { createLocalStorage } from './storage/local.js';
 export { uploadIdOf } from './storage/types.js';
 export type { LocalStorage, LocalStorageOptions } from './storage/local.js';
@@ -353,3 +331,15 @@ export type { PulseVaultAuthorizeResult } from './lib/authorize.js';
 export type { PulseVaultUploadCompleteContext } from './lib/pulsevaultTus.js';
 export type { PulseVaultWebReadyOptions, PulseVaultReplayOptions } from './lib/completion.js';
 export { MAX_CONTEXT_BYTES } from './lib/capability-token.js';
+
+export type {
+  MXVaultStorage,
+  MXVaultArtifactMeta,
+  MXVaultArtifactRecord,
+  MXVaultResolution,
+  MXVaultAuthorize,
+  MXVaultAuthorizeContext,
+  MXVaultOnUploadComplete,
+  MXVaultOnArtifactEvent,
+  MXVaultValidatePayload,
+} from './core.js';

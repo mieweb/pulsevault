@@ -155,6 +155,12 @@ export type PulseVaultCoreOptions = {
   onProjectUploadComplete?: PulseVaultOnUploadComplete;
 };
 
+export type MXVaultCoreOptions = Omit<PulseVaultCoreOptions, 'basePath'> & {
+  /** Omit for both /mxvault and /pulsevault. An explicit path mounts only there. */
+  basePath?: string;
+};
+export type MXVaultCore = PulseVaultCore;
+
 type ConnectNext = (err?: unknown) => void;
 
 export type PulseVaultCore = {
@@ -168,8 +174,8 @@ export type PulseVaultCore = {
   handler: (req: IncomingMessage, res: ServerResponse, next?: ConnectNext) => Promise<void>;
   /** One-time teardown — stops the `retention` sweep, then calls `storage.shutdown?.()`. */
   shutdown: () => Promise<void>;
-  /** Handles a TUS create/patch/head/delete request directly (any method under `/upload`). */
-  handleTus: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  /** Host adapters pass their configured mount prefix when serving multiple aliases. */
+  handleTus: (req: IncomingMessage, res: ServerResponse, mount?: string) => Promise<void>;
   /** Writes the `GET /capabilities` JSON payload. */
   handleCapabilities: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   /** Resolves and streams/redirects `GET /artifacts/:artifactId`. */
@@ -506,6 +512,22 @@ function stashPulseVaultContext(req: IncomingMessage, ctx: PulseVaultRequestCont
   (req as IncomingMessage & { pulseVault?: PulseVaultRequestContext }).pulseVault = ctx;
 }
 
+export const MXVAULT_PATHS = Object.freeze(['/mxvault', '/pulsevault'] as const);
+
+/**
+ * Both default mounts share one upload server, completion queue and storage lifecycle.
+ * A host that strips its prefix first must tell us which prefix to use for TUS Location.
+ */
+export function createMXVaultCore(options: MXVaultCoreOptions): MXVaultCore {
+  if (options.basePath !== undefined) {
+    return createPulseVaultCore({ ...options, basePath: options.basePath });
+  }
+  if (options.stripBasePath === false) {
+    throw new TypeError('Set basePath when the host strips the mount prefix');
+  }
+  return buildCore({ ...options, basePath: MXVAULT_PATHS[0] }, MXVAULT_PATHS);
+}
+
 /**
  * Build the framework-agnostic core: the same authorize/validatePayload/
  * onUploadComplete/onArtifactEvent orchestration, tus glue, capabilities
@@ -515,6 +537,10 @@ function stashPulseVaultContext(req: IncomingMessage, ctx: PulseVaultRequestCont
  * `lib/pulsevaultTus.js` tus server, so behavior can't drift between them.
  */
 export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVaultCore {
+  return buildCore(options, [options.basePath]);
+}
+
+function buildCore(options: PulseVaultCoreOptions, mounts: readonly string[]): PulseVaultCore {
   rejectRemovedOptions(options);
   validateBasePath(options.basePath, 'basePath');
   validateMaxUploadSize(options.maxUploadSize);
@@ -539,11 +565,6 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
   );
   const logger = options.logger ?? consoleLogger;
   validateRetentionOptions(options.retention, storage);
-  const retentionSweep = options.retention
-    ? startRetentionSweep(storage, options.retention, logger, async ({ artifactId, kind }) => {
-        await onArtifactEvent?.({ phase: 'remove', artifactId, kind, reason: 'abandoned' });
-      })
-    : null;
 
   const pulseShape = options.pulseShape ?? true;
   const lockWhenReady = options.lockWhenReady === true;
@@ -569,7 +590,6 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     replay,
     logger,
   });
-  completion.start();
 
   const tusPath = `${basePath}/upload`;
   const tusServer = createPulsevaultTusServer({
@@ -586,6 +606,14 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     ...(lockWhenReady ? { isLocked: (artifactId: string) => isLocked(artifactId) } : {}),
     logger,
   });
+
+  // No timer should survive a failed configuration check or TUS setup.
+  completion.start();
+  const retentionSweep = options.retention
+    ? startRetentionSweep(storage, options.retention, logger, async ({ artifactId, kind }) => {
+        await onArtifactEvent?.({ phase: 'remove', artifactId, kind, reason: 'abandoned' });
+      })
+    : null;
 
   /**
    * With `lockWhenReady`, whether a delete must be refused: the artifact is finished, or it
@@ -714,7 +742,11 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
     res.end('Internal Server Error');
   };
 
-  const handleTus = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const handleTus = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    mount = basePath,
+  ): Promise<void> => {
     stampProtocolVersion(res);
     if (rejectOutdatedClient(req, res)) return;
     // A client that drops the connection mid-request — a mobile app killed during a PATCH, a
@@ -743,6 +775,7 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
       await pulseVaultTusContext.run(
         {
           request: req,
+          tusPath: `${mount}/upload`,
           artifactId: authz.artifactId,
           ...(authz.context !== undefined ? { context: authz.context } : {}),
         },
@@ -1159,20 +1192,20 @@ export function createPulseVaultCore(options: PulseVaultCoreOptions): PulseVault
       return;
     }
     let pathname = url.pathname;
-    if (stripBasePath && basePath !== '') {
-      if (pathname === basePath) {
-        pathname = '';
-      } else if (pathname.startsWith(`${basePath}/`)) {
-        pathname = pathname.slice(basePath.length);
-      } else {
+    let mount = basePath;
+    if (stripBasePath) {
+      const matched = mounts.find((path) => pathname === path || pathname.startsWith(`${path}/`));
+      if (matched === undefined) {
         notFound();
         return;
       }
+      mount = matched;
+      pathname = pathname.slice(mount.length);
     }
     if (pathname === '') pathname = '/';
 
     if (pathname === '/upload' || pathname.startsWith('/upload/')) {
-      await handleTus(req, res);
+      await handleTus(req, res, mount);
       return;
     }
     if (pathname === '/capabilities' && req.method === 'GET') {
@@ -1310,3 +1343,20 @@ export {
 } from './lib/checksum.js';
 export type { ChecksumAlgorithm, ParsedChecksum } from './lib/checksum.js';
 export { type PulseVaultRequest, type PulseVaultLogger } from './lib/request.js';
+
+// Keep the established Pulse types source-compatible under both package names.
+export type {
+  PulseVaultStorage as MXVaultStorage,
+  PulseVaultArtifactMeta as MXVaultArtifactMeta,
+  PulseVaultArtifactRecord as MXVaultArtifactRecord,
+  PulseVaultResolution as MXVaultResolution,
+} from './storage/types.js';
+export type {
+  PulseVaultAuthorize as MXVaultAuthorize,
+  PulseVaultAuthorizeContext as MXVaultAuthorizeContext,
+} from './lib/authorize.js';
+export type {
+  PulseVaultOnUploadComplete as MXVaultOnUploadComplete,
+  PulseVaultOnArtifactEvent as MXVaultOnArtifactEvent,
+} from './lib/pulsevaultTus.js';
+export type { PulseVaultValidatePayload as MXVaultValidatePayload } from './lib/magic.js';

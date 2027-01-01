@@ -1,10 +1,46 @@
 # Operations
 
-Deployment, scaling, and maintenance guidance for running `@mieweb/pulsevault`
+Deployment, scaling, and maintenance guidance for running MX Vault (`@mieweb/mxvault` or `@mieweb/pulsevault`)
 in production. See `README.md` for the quick-start and plugin options, and
 `PROTOCOL.md` for the wire contract.
 
-## Upgrading to this release
+## Upgrading from PulseVault
+
+Keep the same data directory or bucket and signing keys. Install one of the
+two package names. Keep the existing prefix for a single mount or switch to
+the named `mxVault` plugin or `createMXVaultCore` without an explicit path
+for both mounts. Forward both prefixes directly to the same server. Apply the
+same proxy limits, access controls and logging rules to both. Preserve TUS
+`Location` and `Upload-Offset` headers and allow PATCH, HEAD and OPTIONS.
+
+For Matrix media, keep the workspace private. Initialize storage before use,
+and close it after requests drain. A host sharing a storage instance with the
+Vault core should let the core own shutdown. Back up chat metadata and the
+corresponding `mxmedia-<uuid>` objects together. Uploads with no declared size
+use a private temporary file, so budget temporary space for concurrent uploads.
+The Pulse sweeper only tracks Pulse sidecars. Set quotas at the host, clean up
+abandoned S3 multipart uploads, and reconcile orphan media keys against chat
+metadata after interrupted writes. Preserve objects for in-flight uploads.
+
+### Publishing the two package names
+
+Run `npm run test:packages` to pack and install both names from one build.
+Check both package settings against the
+[npm trusted publishing guide](https://docs.npmjs.com/trusted-publishers/).
+Use GitHub Actions with owner `mieweb`, repository `mxvault`, workflow filename
+`publish.yml` and permission to run `npm publish`. The file lives in
+`.github/workflows/`. Enter only the filename in npm.
+
+Verify existing connections before replacing them. A validated connection
+is bound to the repository identity. A new connection needs a successful
+first publish within two days. The `repository.url` in both tarballs must
+match the repository that runs the workflow.
+
+The release workflow publishes the verified tarballs at one version.
+If only one publish succeeds, rerun it on the same tag with the missing
+package selected. Published versions are immutable.
+
+## Upgrading older videoid integrations
 
 This release renames `videoid` → `artifactId` and collapses the per-kind
 routes into one generic route (see `CHANGELOG.md`). **No on-disk data

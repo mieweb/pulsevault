@@ -61,6 +61,9 @@ jobs:
       - run: ffmpeg -hide_banner -version | head -1
       - run: npm ci
       - run: npm test
+      - name: Install both package names and check all entry points
+        if: matrix.ffmpeg == 'distro'
+        run: npm run test:packages
       - if: matrix.node == '24'
         run: npm run test:host
 

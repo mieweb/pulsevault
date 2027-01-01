@@ -1,6 +1,6 @@
 [Unit]
 Description=PulseVault Fastify demo (pulsevaultdemo)
-Documentation=https://github.com/mieweb/pulsevault
+Documentation=https://github.com/mieweb/mxvault
 After=network-online.target
 Wants=network-online.target
 

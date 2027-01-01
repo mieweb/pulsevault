@@ -7,6 +7,11 @@ breaking changes, called out explicitly below.
 
 ## [Unreleased]
 
+- MX Vault and PulseVault now package the same build. The original default
+  Fastify plugin, core factory, protocol, storage layout and token formats remain available.
+- Added dual mounts through `mxVault` and `createMXVaultCore`, a Hono Node
+  adapter and a private local/S3 media store for mxchat.
+
 - Protocol 2.8 adds opt-in `singleFileMp4` for hosts that accept one published MP4 with
   embedded annotations. A marked `mp4-v1` video retains its original bytes through
   completion, replay and offline migration. Existing related-artifact uploads remain supported.
@@ -777,16 +782,16 @@ if you've evaluated against an intermediate build.
   lock, so this is now at least surfaced: a one-time `console.warn` fires
   per process the first time a deployment falls into this degraded mode.
 
-[Unreleased]: https://github.com/mieweb/pulsevault/compare/v0.9.0...HEAD
-[0.9.0]: https://github.com/mieweb/pulsevault/compare/v0.8.0...v0.9.0
-[0.8.0]: https://github.com/mieweb/pulsevault/compare/v0.7.2...v0.8.0
-[0.7.2]: https://github.com/mieweb/pulsevault/compare/v0.7.1...v0.7.2
-[0.7.1]: https://github.com/mieweb/pulsevault/compare/v0.7.0...v0.7.1
-[0.7.0]: https://github.com/mieweb/pulsevault/compare/v0.6.0...v0.7.0
-[0.6.0]: https://github.com/mieweb/pulsevault/compare/v0.5.0...v0.6.0
-[0.5.0]: https://github.com/mieweb/pulsevault/compare/v0.4.2...v0.5.0
-[0.4.2]: https://github.com/mieweb/pulsevault/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/mieweb/pulsevault/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/mieweb/pulsevault/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/mieweb/pulsevault/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/mieweb/pulsevault/compare/v0.0.1...v0.2.0
+[Unreleased]: https://github.com/mieweb/mxvault/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/mieweb/mxvault/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/mieweb/mxvault/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/mieweb/mxvault/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/mieweb/mxvault/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/mieweb/mxvault/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/mieweb/mxvault/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/mieweb/mxvault/compare/v0.4.2...v0.5.0
+[0.4.2]: https://github.com/mieweb/mxvault/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/mieweb/mxvault/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/mieweb/mxvault/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/mieweb/mxvault/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/mieweb/mxvault/compare/v0.0.1...v0.2.0

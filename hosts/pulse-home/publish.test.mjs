@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { createLocalStorage, issueCapabilityToken } from "@mieweb/pulsevault";
+import { createLocalStorage, issueCapabilityToken } from "@mieweb/mxvault";
 import { makeMp4, tusCreate, tusPatch, uploadFull } from "../../test/helpers.mjs";
 import { buildServer } from "./server.mjs";
 import { DAY, PULSE_BYTES, PublishQuota } from "./quota.mjs";

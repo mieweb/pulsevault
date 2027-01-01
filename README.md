@@ -1,17 +1,32 @@
-# @mieweb/pulsevault
+# MX Vault
 
-Resumable video uploads via the [TUS protocol](https://tus.io/), with filesystem-first local storage and deep link helpers for the [Pulse](https://github.com/mieweb/pulse) mobile app. Ships as a Fastify plugin (`@mieweb/pulsevault`) and as a framework-agnostic core (`@mieweb/pulsevault/core`) for Express, Meteor, or plain `http.createServer` — see [Non-Fastify hosts](#non-fastify-hosts-express-meteor-plain-http).
+MX Vault embeds resumable [TUS](https://tus.io/) uploads and private media storage
+in a Node.js application. Use Fastify, Hono on Node, Meteor or a plain HTTP server.
+The host supplies authentication and chooses local disk or S3-compatible storage.
+
+**PulseVault compatibility** — Both `@mieweb/mxvault` and `@mieweb/pulsevault`
+ship the same build. Existing Pulse applications can keep their imports, URLs, tokens,
+artifact IDs, sidecars and pending uploads. Install one package per application.
+The named exports `mxVault` and `createMXVaultCore` serve both `/mxvault` and
+`/pulsevault` directly, sharing one upload server, authorization policy and
+completion queue. A TUS creation response returns the path the client used.
+Passing `prefix` or `basePath` selects a single mount. The original default
+Fastify export (`pulseVault`) and `createPulseVaultCore` keep their explicit
+single-mount configuration and decorator names.
+
+For Matrix attachments, see [Private media for mxchat](#private-media-for-mxchat).
+The Pulse upload protocol and the Matrix content repository use separate HTTP APIs.
 
 See also: [`PROTOCOL.md`](PROTOCOL.md) (the wire contract, independent of this implementation — read this if you're building a Pulse-compatible server *without* this package) and [`OPERATIONS.md`](OPERATIONS.md) (scaling, secrets, retention, monitoring).
 
-Self-hosted video capture for places that can't ship recordings to a vendor. Pulse records the walkthrough on the phone; Pulsevault receives it inside the backend you already run, behind your auth, on your storage. Pair a device by QR code and upload over TUS so two-minute captures from the floor survive signal drops and device restarts.
+Self-hosted video capture for places that can't ship recordings to a vendor. Pulse records the walkthrough on the phone; MX Vault receives it inside the backend you already run, behind your auth, on your storage. Pair a device by QR code and upload over TUS so two-minute captures from the floor survive signal drops and device restarts.
 
 Hook in at `authorize`, `validatePayload`, or `onUploadComplete` to bolt on whatever your institution already runs — SSO, audit logs, transcoding queues, AI pipelines. The plugin mounts a handful of routes; the rest stays yours. **Every deployment of this plugin is fully independent** — there's no central Pulse-run service anywhere in this picture:
 
 ```mermaid
 graph LR
     subgraph "Org A — fully independent"
-        A1["Org A's Fastify server"] -->|registers| A2["@mieweb/pulsevault"]
+        A1["Org A's Fastify server"] -->|registers| A2["@mieweb/mxvault"]
         A1 -->|owns| A3["artifactId minting, token issuance,\nTTL policy, secret rotation, revocation"]
     end
     subgraph "Org B — fully independent, no pulsevault"
@@ -28,15 +43,18 @@ The local storage adapter writes to a stable on-disk layout (see [Local storage]
 ## Requirements
 
 - Node.js `>=22`
-- Fastify `^5.x` — only if you use the default `@mieweb/pulsevault` (Fastify
-  plugin) entry point. The framework-agnostic `@mieweb/pulsevault/core` entry
+- Fastify `^5.x` — only if you use the default `@mieweb/mxvault` (Fastify
+  plugin) entry point. The framework-agnostic `@mieweb/mxvault/core` entry
   point (Express, Meteor, or plain `http.createServer`) has no Fastify
   dependency at all — see [Non-Fastify hosts](#non-fastify-hosts-express-meteor-plain-http).
 
 ## Installation
 
+For an unreleased checkout, run `npm ci && npm run pack:packages` and install
+the resulting tarball in your host. After release, install from npm.
+
 ```sh
-npm install @mieweb/pulsevault
+npm install @mieweb/mxvault
 ```
 
 ## Quick start
@@ -44,12 +62,11 @@ npm install @mieweb/pulsevault
 ```ts
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
-import pulseVault, { createLocalStorage } from "@mieweb/pulsevault";
+import { mxVault, createLocalStorage } from "@mieweb/mxvault";
 
 const app = Fastify();
 
-await app.register(pulseVault, {
-  prefix: "/pulsevault",
+await app.register(mxVault, {
   storage: createLocalStorage({ workspaceDir: "./data" }),
   maxUploadSize: 5 * 1024 * 1024 * 1024, // 5 GiB
 });
@@ -66,13 +83,68 @@ This is the minimal setup with no authentication — fine for local development,
 not for production. See [`authorize`](#authorize) and [Capability tokens](#capability-tokens)
 for a secure-by-default option, and `OPERATIONS.md` for the full production checklist.
 
+## Hono and Meteor
+
+For Hono, install `hono` and `@hono/node-server`. Mount the adapter before body
+parsers on Node HTTP/1. The [runnable Hono demo](examples/hono-demo/server.mjs)
+issues short-lived tokens and validates uploads.
+
+```ts
+import { Hono } from "hono";
+import { serve, type HttpBindings } from "@hono/node-server";
+import { createLocalStorage, createMXVaultCore } from "@mieweb/mxvault/core";
+import { mxVaultHono } from "@mieweb/mxvault/hono";
+
+const storage = createLocalStorage({ workspaceDir: "./data" });
+await storage.initialize?.();
+const core = createMXVaultCore({ storage, maxUploadSize: 100 * 1024 * 1024, authorize });
+const app = new Hono<{ Bindings: HttpBindings }>();
+app.use("*", mxVaultHono(core));
+const server = serve({ fetch: app.fetch });
+server.on("close", () => void core.shutdown());
+```
+
+Supply the host's [authorize](#authorize) function. In Meteor, build the same
+core in a server module and mount it once on the full path. This also lets
+unrelated requests continue down the Connect middleware chain.
+
+```ts
+import { WebApp } from "meteor/webapp";
+WebApp.connectHandlers.use((req, res, next) => core.handler(req, res, next).catch(next));
+```
+
+With either adapter, initialize storage before listening and call `core.shutdown()`
+once after draining the server. Fastify manages that lifecycle automatically.
+
+## Private media for mxchat
+
+`@mieweb/mxvault/media` provides a generic stream store for the optional media
+repository in [mxchat](https://github.com/mieweb/mxchat). No Pulse routes need
+to be mounted for a Matrix-only host.
+
+```ts
+import { createLocalStorage } from "@mieweb/mxvault/core";
+import { createMXVaultMedia } from "@mieweb/mxvault/media";
+
+const storage = createLocalStorage({ workspaceDir: "./private-media" });
+await storage.initialize?.();
+const media = { store: createMXVaultMedia(storage), maxUploadSize: 32 * 1024 * 1024 };
+// Pass media to createMatrixServer alongside the host's identity and chat storage.
+```
+
+The host limits the stream and maps each private object key to its own public ID
+and access rules. Matrix uploads store opaque bytes, including images, documents
+and large tool results. They skip Pulse validation, conversion and completion
+hooks. The Pulse TUS API continues to accept its existing artifact kinds. See
+[operations](OPERATIONS.md) for storage lifecycle and release instructions.
+
 ## Non-Fastify hosts (Express, Meteor, plain `http`)
 
 Everything above the Fastify-specific route/hook wiring — the authorize/
 validatePayload/onUploadComplete orchestration, the TUS glue, the
 capabilities payload, artifact GET/DELETE — lives in a framework-agnostic
 core that the Fastify plugin itself is a thin adapter over. That core is
-published as a separate entry point, `@mieweb/pulsevault/core`, with no
+published as a separate entry point, `@mieweb/mxvault/core`, with no
 Fastify dependency, so a non-Fastify backend gets full protocol parity for
 about the same amount of code as the Fastify quick-start above.
 
@@ -83,7 +155,7 @@ you can mount directly:
 // Express
 import express from "express";
 import { randomUUID } from "node:crypto";
-import { createPulseVaultCore, createLocalStorage } from "@mieweb/pulsevault/core";
+import { createPulseVaultCore, createLocalStorage } from "@mieweb/mxvault/core";
 
 const app = express();
 const pulseVault = createPulseVaultCore({
@@ -107,7 +179,7 @@ app.listen(3030);
 ```ts
 // Meteor (server-only module)
 import { WebApp } from "meteor/webapp";
-import { createPulseVaultCore, createLocalStorage } from "@mieweb/pulsevault/core";
+import { createPulseVaultCore, createLocalStorage } from "@mieweb/mxvault/core";
 
 const pulseVault = createPulseVaultCore({
   basePath: "/pulsevault",
@@ -141,7 +213,7 @@ leave `stripBasePath` at its default (`true`):
 
 ```ts
 import http from "node:http";
-import { createPulseVaultCore, createLocalStorage } from "@mieweb/pulsevault/core";
+import { createPulseVaultCore, createLocalStorage } from "@mieweb/mxvault/core";
 
 const pulseVault = createPulseVaultCore({
   basePath: "/pulsevault",
@@ -156,7 +228,7 @@ http.createServer((req, res) => {
 }).listen(3030);
 ```
 
-`@mieweb/pulsevault/core` re-exports everything the Fastify entry point does
+`@mieweb/mxvault/core` re-exports everything the Fastify entry point does
 (`createLocalStorage`, `createS3Storage`, `createMp4Sniffer`,
 `createChecksumValidator`, `createCapabilityAuthorize`, etc.), so a
 non-Fastify integration only ever imports from this one path — every option
@@ -189,7 +261,7 @@ Four runnable example servers live under [`examples/`](examples):
   via `relatedTo`, WebVTT captions, Swagger UI, and an `onArtifactEvent`
   live feed.
 - [`examples/meteor-demo`](examples/meteor-demo) — the **reference host
-  integration**, on `@mieweb/pulsevault/core` under Meteor: shaped like a
+  integration**, on `@mieweb/mxvault/core` under Meteor: shaped like a
   team app (people, destinations), it reserves an upload by signing the owner
   and destination into the capability token, delivers the video from
   `onUploadComplete` to where it was started, polls the status route from
@@ -198,7 +270,7 @@ Four runnable example servers live under [`examples/`](examples):
   content-type fix-up of its own. Verified against a real `meteor create`
   app, since Meteor's bundler needed the compatibility fixes described above.
 - [`examples/express-demo`](examples/express-demo) — the fastify-demo on
-  `@mieweb/pulsevault/core` under Express.
+  `@mieweb/mxvault/core` under Express.
 
 ## How a pairing + upload session flows
 
@@ -226,7 +298,7 @@ A pulse uploads as **one video** — the artifact named by the pairing link — 
 
 ## Routes
 
-The plugin mounts the following routes under `prefix` (`@mieweb/pulsevault/core` mounts the identical set under `basePath` — see [Non-Fastify hosts](#non-fastify-hosts-express-meteor-plain-http)):
+The table uses the Pulse-compatible path. The same routes are available under `/mxvault` with the dual mount. The plugin mounts the following routes under `prefix` (`@mieweb/mxvault/core` mounts the identical set under `basePath` — see [Non-Fastify hosts](#non-fastify-hosts-express-meteor-plain-http)):
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -246,6 +318,12 @@ The plugin mounts the following routes under `prefix` (`@mieweb/pulsevault/core`
 `GET /pulsevault/artifacts/:artifactId` only serves uploads whose adapter has been told to mark them ready. With the built-in local adapter, that means the final PATCH has landed _and_ `validatePayload` (if configured) accepted the bytes. In-progress uploads return 404. The artifact's kind (`video`/`project`/`captions`) is resolved from storage, not the URL — there's one route for every kind.
 
 ## Plugin options
+
+The reference below describes the legacy default export. The named `mxVault`
+plugin accepts these options with an optional `prefix` and defaults to the
+`mxVault` and `mxVaultCore` instance decorators. Existing hook code can
+continue using the `pulseVault` request context.
+
 
 ```ts
 type PulseVaultPluginOptions = {
@@ -300,7 +378,7 @@ Name of the Fastify decorator that exposes the storage adapter on the instance. 
 For TypeScript access to the default decorator, add a side-effect import once in your app:
 
 ```ts
-import "@mieweb/pulsevault/augment";
+import "@mieweb/mxvault/augment";
 ```
 
 ### `allowedExtensions`
@@ -345,7 +423,7 @@ Phase mapping: `"create"` is the initial TUS `POST`; `"patch"` covers `PATCH` ch
 type PulseVaultAuthorize = (
   // PulseVaultRequest only requires `.headers` — under the Fastify plugin
   // this is always the real `FastifyRequest` object (cast if you need
-  // Fastify-specific fields); under @mieweb/pulsevault/core it's whatever
+  // Fastify-specific fields); under @mieweb/mxvault/core it's whatever
   // the host framework hands the handler (Express's `req`, a raw
   // `http.IncomingMessage`, etc.) — the same hook works under either.
   request: PulseVaultRequest,
@@ -407,7 +485,7 @@ import pulseVault, {
   createLocalStorage,
   createMp4Sniffer,
   createChecksumValidator,
-} from "@mieweb/pulsevault";
+} from "@mieweb/mxvault";
 
 const storage = createLocalStorage({ workspaceDir: "./data" });
 
@@ -500,7 +578,7 @@ Optional — turns on read-only **view links** (protocol 2.2, `PROTOCOL.md` §6.
 You decide every link — how long it works, or whether this artifact gets one at all (return `null` to refuse; the client gets `403`). PulseVault sets no lifetime of its own. With capability tokens, `createViewLinkIssuer` signs view tokens that `createCapabilityAuthorize` accepts for opening artifacts only — never for uploading, deleting, or minting another link — and whose `expirySeconds` can be a number or decided per link:
 
 ```ts
-import { createViewLinkIssuer } from "@mieweb/pulsevault";
+import { createViewLinkIssuer } from "@mieweb/mxvault";
 
 issueViewLink: createViewLinkIssuer({
   keyId: "2026-06",
@@ -659,7 +737,7 @@ The protocol this release implements is `pulseProtocol` in `package.json` — th
 "pulseProtocol": { "version": "2.1", "min": 2, "max": 2 }
 ```
 
-`version` is the spec revision, `major.minor`: the major changes only for breaking changes and is what pairing compares; the minor counts additions older clients can ignore. `min`/`max` are the protocol majors the server accepts. `/capabilities` and the `Protocol-Version` header come from it, and npm keeps it for every published version (`npm view @mieweb/pulsevault@<version> pulseProtocol`).
+`version` is the spec revision, `major.minor`: the major changes only for breaking changes and is what pairing compares; the minor counts additions older clients can ignore. `min`/`max` are the protocol majors the server accepts. `/capabilities` and the `Protocol-Version` header come from it, and npm keeps it for every published version (`npm view @mieweb/mxvault@<version> pulseProtocol`).
 
 - **Clients say what they speak.** A client may send `Pulse-Client: Pulse/2.1.0 (45; ios); protocol=1-2`. If its newest protocol is older than `min`, uploads and artifact requests get `426 Upgrade Required` with the supported range; `/capabilities` always answers. Without the header nothing changes.
 - **The protocol lives in `protocol/`.** `protocol/schemas/*.schema.json` define `/capabilities`, pairing links, `Upload-Metadata`, the beat manifest, capability-token claims and `Pulse-Client`. `protocol/openapi.json` is generated from the plugin's route schemas. The field tables in `PROTOCOL.md` are generated from the same files: edit a schema or a route, then `npm run protocol`.
@@ -675,7 +753,7 @@ import pulseVault, {
   createCapabilityAuthorize,
   issueCapabilityToken,
   buildUploadLink,
-} from "@mieweb/pulsevault";
+} from "@mieweb/mxvault";
 import { randomUUID } from "node:crypto";
 
 const keys = { "2026-06": process.env.PULSEVAULT_KEY_2026_06! }; // add the previous key during rotation
@@ -746,7 +824,7 @@ Upload-Metadata: artifactId <base64(uuid)>, filename <base64("clip.vtt")>, kind 
 ## Local storage
 
 ```ts
-import { createLocalStorage } from "@mieweb/pulsevault";
+import { createLocalStorage } from "@mieweb/mxvault";
 
 const storage = createLocalStorage({
   workspaceDir: "./data",   // directory for uploads; created if absent
@@ -784,7 +862,7 @@ The filesystem layout is the integration surface. Use the `onUploadComplete` hoo
 ```ts
 import path from "node:path";
 import { ArtiPod, ArtiMount } from "@mieweb/artipod";
-import pulseVault, { createLocalStorage } from "@mieweb/pulsevault";
+import pulseVault, { createLocalStorage } from "@mieweb/mxvault";
 
 const storage = createLocalStorage({ workspaceDir: "./data" });
 
@@ -824,7 +902,7 @@ npm install @aws-sdk/client-s3 @aws-sdk/s3-request-presigner @tus/s3-store
 **Cloudflare R2:**
 
 ```ts
-import pulseVault, { createS3Storage, createS3Mp4Sniffer } from "@mieweb/pulsevault";
+import pulseVault, { createS3Storage, createS3Mp4Sniffer } from "@mieweb/mxvault";
 
 const storage = await createS3Storage({
   bucket: "pulse-videos",
@@ -900,7 +978,7 @@ Implement `PulseVaultStorage` to back uploads with any system (S3, GCS, database
 import type {
   PulseVaultStorage,
   PulseVaultResolution,
-} from "@mieweb/pulsevault";
+} from "@mieweb/mxvault";
 
 const storage: PulseVaultStorage = {
   datastore, // @tus/server DataStore instance
@@ -985,7 +1063,7 @@ const storage: PulseVaultStorage = {
 Use this to generate a pairing link for the Pulse mobile app and your server. Typically encoded as a QR code on a pairing page.
 
 ```ts
-import { buildUploadLink } from "@mieweb/pulsevault";
+import { buildUploadLink } from "@mieweb/mxvault";
 import { randomUUID } from "node:crypto";
 
 // Opens the app directly on the upload screen for a specific artifact.
@@ -1044,7 +1122,7 @@ buildUploadLink({
 ## Pulse logo and store badges
 
 The package ships the Pulse logo for the button that opens Pulse
-(`@mieweb/pulsevault/assets/pulse-logo.svg` in full colour,
+(`@mieweb/mxvault/assets/pulse-logo.svg` in full colour,
 `pulse-logo-mono.svg` in one colour), and the App Store and Google Play badges
 to link to Pulse's listings. See [assets/README.md](assets/README.md).
 
@@ -1082,14 +1160,14 @@ CI (`.github/workflows/ci.yml`) runs all of these, plus the Pulse app's contract
 - `GET /capabilities`, and every protocol schema checked against what the code actually produces (`/capabilities`, pairing links, token claims, upload metadata, view links)
 - Protocol versioning: the version read from `package.json`, `Pulse-Client` parsing, `426` for clients that are too old (core and plugin), `appVersion` stored and reported
 - S3/R2 backend (`createS3Storage`): full resumable upload → presigned-redirect playback, `createS3Mp4Sniffer`, `createS3ChecksumValidator`, `DELETE`, `kind=project`/`captions`, run against an in-process zero-dependency S3 mock (`test/mock-s3.mjs`, no cloud credentials needed)
-- `@mieweb/pulsevault/core` (the framework-agnostic entry point): the same protocol suite re-run against a bare `http.createServer` wrapping `core.handler`, plus an Express-specific smoke test proving `app.use(prefix, handler)` composition
+- `@mieweb/mxvault/core` (the framework-agnostic entry point): the same protocol suite re-run against a bare `http.createServer` wrapping `core.handler`, plus an Express-specific smoke test proving `app.use(prefix, handler)` composition
 
 ## Accessing storage outside the plugin routes
 
 The storage adapter is exposed as a Fastify decorator, so you can use it in your own routes:
 
 ```ts
-import "@mieweb/pulsevault/augment"; // once, for TypeScript types
+import "@mieweb/mxvault/augment"; // once, for TypeScript types
 
 app.get("/admin/artifact/:id", async (req, reply) => {
   const resolved = await app.pulseVault.resolve(req.params.id);
@@ -1098,7 +1176,7 @@ app.get("/admin/artifact/:id", async (req, reply) => {
 });
 ```
 
-Under `@mieweb/pulsevault/core` there's no decorator (no Fastify instance to hang one off of) — just keep the `storage` object you passed into `createPulseVaultCore(...)` and call it directly in your own routes.
+Under `@mieweb/mxvault/core` there's no decorator (no Fastify instance to hang one off of) — just keep the `storage` object you passed into `createPulseVaultCore(...)` and call it directly in your own routes.
 
 ## License
 

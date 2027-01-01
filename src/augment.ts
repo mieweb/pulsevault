@@ -33,6 +33,9 @@ import type { PulseVaultCore } from './core.js';
  */
 declare module 'fastify' {
   interface FastifyInstance {
+    /** The mxVault plugin exposes these names when registered with its default decorators. */
+    mxVault?: PulseVaultStorage;
+    mxVaultCore?: PulseVaultCore;
     pulseVault: PulseVaultStorage;
     /** The core behind the routes: `getStatus`, `getPulse`, `recordOutcome`, `replayCompletions`. */
     pulseVaultCore: PulseVaultCore;

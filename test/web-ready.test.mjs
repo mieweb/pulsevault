@@ -841,12 +841,17 @@ test("conform: a run that stops making progress is killed after stallSeconds, th
 });
 
 test("conform: a run that keeps making progress outlasts stallSeconds, and reports it", { skip: !FFMPEG }, async () => {
-  // A re-encode of several seconds with a stall limit of three: progress (twice a second) keeps it
-  // alive, with room for a slow machine's start-up before the first report.
-  const p = await fixture("long.mp4", [...VIDEO("1920x1080", 40), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p"]);
+  // Pace real input to span the watchdog interval even on fast encoders. Only the
+  // transcode is paced, so probes still inspect the file at their usual speed.
+  // Keep the original full-size fixture where the shell wrapper is unavailable.
+  const ffmpegPath = process.platform === "win32" ? undefined : await fakeBinary(
+    "ffmpeg", 'case "$*" in *libx264*) exec ffmpeg -readrate 4 "$@";; *) exec ffmpeg "$@";; esac',
+  );
+  const video = ffmpegPath ? VIDEO("320x240", 20) : VIDEO("1920x1080", 40);
+  const p = await fixture("long.mp4", [...video, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p"]);
   const fractions = [];
   const started = Date.now();
-  const result = await ensureWebReady(p, { stallSeconds: 3, onProgress: (f) => fractions.push(f) });
+  const result = await ensureWebReady(p, { ffmpegPath, stallSeconds: 3, onProgress: (f) => fractions.push(f) });
   assert.equal(result.action, "transcoded", result.reason);
   assert.ok(Date.now() - started > 3000, "the run took longer than stallSeconds");
   assert.ok(fractions.length >= 2, `progress reported ${fractions.length} times`);

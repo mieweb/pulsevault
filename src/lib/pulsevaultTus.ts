@@ -2,6 +2,7 @@ import { type DataStore, ERRORS, Server } from '@tus/server';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { isUuid } from './uuid.js';
+import { EXTENSION_REGEX } from './options.js';
 import { normalizeAppVersion } from './protocol.js';
 import { statusCodeOf } from './errors.js';
 import type { PulseVaultValidatePayload } from './magic.js';
@@ -30,6 +31,8 @@ export type {
  */
 export type PulseVaultTusContext = {
   request: PulseVaultRequest;
+  /** Configured mount that accepted this request. Shared aliases use one TUS locker. */
+  tusPath?: string;
   artifactId?: string;
   /** Kind resolved during TUS create; available on the same request only. */
   kind?: UploadKind;
@@ -157,10 +160,12 @@ function withArtifactRemoval(
 
 /** Parse the artifactId UUID from a tus upload id of the form `<kind>/<artifactId><ext>`. */
 export function artifactIdFromUploadId(id: string): string | undefined {
-  const [, nameWithExt] = id.split('/');
-  if (!nameWithExt) return undefined;
-  const ext = path.extname(nameWithExt);
-  const candidate = ext ? nameWithExt.slice(0, -ext.length) : nameWithExt;
+  // Validate the entire storage key before either authorization or datastore I/O.
+  const [kind, nameWithExt, extra] = id.split('/');
+  if (extra !== undefined || !nameWithExt || parseUploadKind(kind) !== kind) return undefined;
+  const ext = path.posix.extname(nameWithExt);
+  if (!EXTENSION_REGEX.test(ext) || ext.includes('\0')) return undefined;
+  const candidate = nameWithExt.slice(0, -ext.length);
   return isUuid(candidate) ? candidate : undefined;
 }
 
@@ -389,13 +394,17 @@ export function createPulsevaultTusServer(options: PulsevaultTusOptions) {
     // headers; clients resolve it against the request URL they already used.
     generateUrl(_req, { path: tusBasePath, id }) {
       const encoded = Buffer.from(id, 'utf8').toString('base64url');
-      return `${tusBasePath}/${encoded}`;
+      const mount = pulseVaultTusContext.getStore()?.tusPath ?? tusBasePath;
+      return `${mount}/${encoded}`;
     },
     getFileIdFromRequest(_req, lastPath) {
       if (!lastPath) {
         return;
       }
-      return Buffer.from(lastPath, 'base64url').toString('utf8');
+      const id = Buffer.from(lastPath, 'base64url').toString('utf8');
+      // Only Pulse upload IDs belong on these routes, even when a host also uses
+      // the datastore for private Matrix media and mounts TUS without a hook.
+      return artifactIdFromUploadId(id) ? id : undefined;
     },
     onUploadFinish: async (_req, upload) => {
       // Completion sequence: validate → markReady → consumer hook. Each step
