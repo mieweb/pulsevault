@@ -14,7 +14,7 @@ container reboots.
 
 ```bash
 # inside the container, over SSH
-git clone https://github.com/mieweb/pulsevault /opt/pulsevault
+git clone https://github.com/mieweb/mxvault /opt/pulsevault
 cd /opt/pulsevault
 npm ci && npm run build            # builds dist/ that the demo imports via file:../..
 cd examples/fastify-demo && npm ci

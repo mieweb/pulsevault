@@ -25,9 +25,17 @@ metadata after interrupted writes. Preserve objects for in-flight uploads.
 ### Publishing the two package names
 
 Run `npm run test:packages` to pack and install both names from one build.
-Configure npm trusted publishing for both packages against this repository
-and `.github/workflows/publish.yml`. If the repository name changes, update
-both trust records and the package repository metadata before publishing.
+Check both package settings against the
+[npm trusted publishing guide](https://docs.npmjs.com/trusted-publishers/).
+Use GitHub Actions with owner `mieweb`, repository `mxvault`, workflow filename
+`publish.yml` and permission to run `npm publish`. The file lives in
+`.github/workflows/`. Enter only the filename in npm.
+
+Verify existing connections before replacing them. A validated connection
+is bound to the repository identity. A new connection needs a successful
+first publish within two days. The `repository.url` in both tarballs must
+match the repository that runs the workflow.
+
 The release workflow publishes the verified tarballs at one version.
 If only one publish succeeds, rerun it on the same tag with the missing
 package selected. Published versions are immutable.

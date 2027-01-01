@@ -50,6 +50,8 @@ test("MXVault and PulseVault install the same build with all consumer entry poin
     sources.push(source);
     assert.equal(installed.name, name);
     assert.equal(installed.version, manifest.version);
+    // npm provenance checks the publishing repository for both package names.
+    assert.equal(installed.repository.url, "git+https://github.com/mieweb/mxvault.git");
     assert.deepEqual(installed.pulseProtocol, manifest.pulseProtocol);
     assert.ok(paths.includes("protocol/schemas/capabilities.schema.json"));
     assert.ok(paths.includes("protocol/openapi.json"));

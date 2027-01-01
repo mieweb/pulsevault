@@ -87,12 +87,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mieweb/pulsevault.git"
+    "url": "git+https://github.com/mieweb/mxvault.git"
   },
   "bugs": {
-    "url": "https://github.com/mieweb/pulsevault/issues"
+    "url": "https://github.com/mieweb/mxvault/issues"
   },
-  "homepage": "https://github.com/mieweb/pulsevault#readme",
+  "homepage": "https://github.com/mieweb/mxvault#readme",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
