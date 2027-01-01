@@ -2,6 +2,7 @@ import { type DataStore, ERRORS, Server } from '@tus/server';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { isUuid } from './uuid.js';
+import { EXTENSION_REGEX } from './options.js';
 import { normalizeAppVersion } from './protocol.js';
 import { statusCodeOf } from './errors.js';
 import type { PulseVaultValidatePayload } from './magic.js';
@@ -159,10 +160,12 @@ function withArtifactRemoval(
 
 /** Parse the artifactId UUID from a tus upload id of the form `<kind>/<artifactId><ext>`. */
 export function artifactIdFromUploadId(id: string): string | undefined {
-  const [, nameWithExt] = id.split('/');
-  if (!nameWithExt) return undefined;
-  const ext = path.extname(nameWithExt);
-  const candidate = ext ? nameWithExt.slice(0, -ext.length) : nameWithExt;
+  // Validate the entire storage key before either authorization or datastore I/O.
+  const [kind, nameWithExt, extra] = id.split('/');
+  if (extra !== undefined || !nameWithExt || parseUploadKind(kind) !== kind) return undefined;
+  const ext = path.posix.extname(nameWithExt);
+  if (!EXTENSION_REGEX.test(ext) || ext.includes('\0')) return undefined;
+  const candidate = nameWithExt.slice(0, -ext.length);
   return isUuid(candidate) ? candidate : undefined;
 }
 

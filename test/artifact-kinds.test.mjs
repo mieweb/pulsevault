@@ -13,11 +13,24 @@ import os from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
 import pulseVault, { createLocalStorage } from "../dist/app.js";
+import { artifactIdFromUploadId } from "../dist/lib/pulsevaultTus.js";
+import { uploadIdOf } from "../dist/core.js";
 import { makeMp4 } from "./helpers.mjs";
 
 const ID1 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const ID2 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const PREFIX = "/pulsevault";
+
+test("TUS accepts only complete Pulse storage keys and preserves configured extensions", () => {
+  for (const [kind, ext] of [["video", ".mov"], ["captions", ".srt"], ["project", ".pulse"], ["thumbnail", ".png"]]) {
+    const key = uploadIdOf({ kind, artifactId: ID1, ext });
+    assert.equal(artifactIdFromUploadId(key), ID1);
+    assert.equal(artifactIdFromUploadId(key + "/extra"), undefined);
+  }
+  for (const key of ["mxmedia-" + ID1, "other/" + ID1 + ".mp4", "video/" + ID1, "video/" + ID1 + ".mp4/"]) {
+    assert.equal(artifactIdFromUploadId(key), undefined);
+  }
+});
 
 function b64(str) {
   return Buffer.from(str, "utf8").toString("base64");
